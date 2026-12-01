@@ -38,6 +38,7 @@ package-dir = { foodcore = "app" }
 # it is the only check that sees the artifact a host app actually gets.
 packages = [
     "foodcore",
+    "foodcore.diary",
     "foodcore.sources",
     "foodcore.data",
     "foodcore.rules",
