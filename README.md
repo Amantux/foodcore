@@ -224,6 +224,18 @@ returns `Unresolved("qualifier_required")` and names the choices.
 registry in your own schema, map `to_dict()` into your table; if you don't, ignore
 it. An ORM base class here would drag SQLAlchemy into every consumer.
 
+## The diary
+
+The household food diary (`app/diary/`) is the user's own log of what was eaten,
+and with what. It follows the same layering rule as the reference data: a private
+persistence module owns the SQLite file and the schema, a versioned entry
+contract decides what an entry *is*, and a single store facade is the surface
+callers use.
+
+**All diary reads and writes go through `app/diary/store.py`. Never import
+`app/diary/persistence.py` elsewhere — it is private. Future diary features
+(export tokens, receipts, re-log, favourites) import the store.**
+
 ## Versioning
 
 - `foodcore.__version__` — the package version.
