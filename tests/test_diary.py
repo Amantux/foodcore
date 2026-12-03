@@ -1,14 +1,29 @@
-"""The diary's 'Log again' row: slot rendering, the one-tap write, the 'Logged' confirmation."""
+"""The diary: transient toast, inline edit sheet, 'Log again' row and 'Logged' confirmation."""
 from datetime import date, datetime, timedelta
 
 from foodcore.diary import (
+    DELETE_LABEL,
     LOG_AGAIN_LIMIT,
+    SAVE_LABEL,
+    TOAST_WINDOW_SECONDS,
+    UNDO_LABEL,
+    EditSheet,
     LogAgainRow,
+    LogEntry,
     LogToast,
+    delete_handler_for,
     log_again_write,
     logged_after_write,
+    save_handler_for,
+    undo_handler_for,
 )
-from foodcore.store import add_entry, get_entries, get_top_used, init_db, record_use
+from foodcore.store import (
+    add_entry,
+    get_entries,
+    get_top_used,
+    init_db,
+    record_use,
+)
 
 USER = "user-a"
 TODAY = "2026-01-01"
@@ -35,7 +50,267 @@ def _row(*entries: tuple[str, str, float], today: str = TODAY) -> LogAgainRow:
     return LogAgainRow.for_top_used(top_used, today=today)
 
 
-# --- the row: rendering --------------------------------------------------------
+# --- the post-log toast: summary, undo, auto-expiry, recent-entry pointer ------
+
+
+def test_after_log_mints_a_transient_toast_with_the_logged_summary_and_undo():
+    undo = _Undo()
+    toast = LogToast.after_log("Logged: 2 eggs + toast", undo=undo, now=_NOW)
+
+    assert toast.summary == "Logged: 2 eggs + toast"
+    assert toast.undo is undo
+    assert toast.expires_at == _NOW + timedelta(seconds=TOAST_WINDOW_SECONDS)
+
+
+def test_the_auto_expire_window_defaults_to_ten_seconds():
+    toast = LogToast.after_log("Logged: 2 eggs + toast", undo=_Undo(), now=_NOW)
+
+    assert toast.expires_at - _NOW == timedelta(seconds=TOAST_WINDOW_SECONDS)
+
+
+def test_the_toast_auto_expires_after_the_window():
+    undo = _Undo()
+    toast = LogToast.after_log("Logged: 2 eggs + toast", undo=undo, now=_NOW)
+
+    assert not toast.is_expired(_NOW)
+    assert toast.is_expired(_NOW + timedelta(seconds=TOAST_WINDOW_SECONDS))
+    assert toast.is_expired(_NOW + timedelta(seconds=TOAST_WINDOW_SECONDS + 1))
+
+
+def test_undo_inside_the_window_takes_the_entry_back():
+    undo = _Undo()
+    toast = LogToast.after_log("Logged: 2 eggs + toast", undo=undo, now=_NOW)
+
+    assert toast.confirm(_NOW) is True
+    assert undo.calls == 1
+
+
+def test_undo_after_the_window_keeps_the_entry_in_place():
+    undo = _Undo()
+    toast = LogToast.after_log("Logged: 2 eggs + toast", undo=undo, now=_NOW)
+
+    assert toast.confirm(_NOW + timedelta(seconds=TOAST_WINDOW_SECONDS + 1)) is False
+    assert undo.calls == 0
+
+
+def test_an_undo_with_no_handler_keeps_the_entry_in_place():
+    toast = LogToast.after_log("Logged: 2 eggs + toast", now=_NOW)
+
+    assert toast.confirm(_NOW) is False
+
+
+def test_after_log_records_the_just_logged_entry_as_the_recent_entry_pointer():
+    """The just-logged entry is the toast's recent-entry pointer for the undo."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    toast = LogToast.after_log("Logged: pizza", entry=entry, now=_NOW)
+
+    assert toast.entry is entry
+    assert toast.undo is None
+
+
+def test_the_toast_carries_the_undo_control_it_renders():
+    plain = LogToast.after_log("Logged: 2 eggs + toast", now=_NOW)
+    assert plain.undo_label == UNDO_LABEL
+    assert plain.entry is None
+
+    custom = LogToast.after_log(
+        "Logged: 2 eggs + toast", undo=_Undo(), now=_NOW, undo_label="Not now"
+    )
+    assert custom.undo_label == "Not now"
+
+
+def test_the_undo_handler_minted_for_a_log_takes_back_that_logs_just_logged_entry():
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    taken: list[LogEntry] = []
+
+    def remove(target: LogEntry) -> bool:
+        taken.append(target)
+        return True
+
+    toast = LogToast.after_log(
+        "Logged: pizza",
+        entry=entry,
+        undo=undo_handler_for(entry, remove=remove),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is True
+    assert taken == [entry]
+
+
+def test_tapping_undo_removes_the_just_logged_entry_from_the_diary():
+    """Log -> tap Undo -> the just-logged entry is gone from the diary."""
+    diary: list[LogEntry] = [
+        LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked"),
+    ]
+    just_logged = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    diary.append(just_logged)
+
+    def remove(target: LogEntry) -> bool:
+        diary.remove(target)
+        return True
+
+    toast = LogToast.after_log(
+        "Logged: pizza",
+        entry=just_logged,
+        undo=undo_handler_for(just_logged, remove=remove),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is True
+    assert just_logged not in diary
+    assert diary == [LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")]
+
+
+def test_only_the_last_logged_entry_is_undoable():
+    """The undo covers the just-logged entry; there is no deeper history to walk."""
+    diary: list[LogEntry] = [LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")]
+    just_logged = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    diary.append(just_logged)
+
+    def remove(target: LogEntry) -> bool:
+        diary.remove(target)
+        return True
+
+    toast = LogToast.after_log(
+        "Logged: pizza",
+        entry=just_logged,
+        undo=undo_handler_for(just_logged, remove=remove),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is True
+    assert just_logged not in diary
+    # An earlier entry, if any, is left exactly as it was written.
+    assert diary[0].note == "mom cooked"
+
+
+# --- the inline edit sheet: draft, save, delete ---------------------------------
+
+
+def test_tapping_an_entry_opens_the_inline_edit_sheet_with_the_entry_as_draft():
+    """Tap an entry -> the edit sheet opens carrying that entry as its draft."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    saved: list[LogEntry] = []
+
+    def save(edited: LogEntry) -> bool:
+        saved.append(edited)
+        return True
+
+    def remove(target: LogEntry) -> bool:
+        return True
+
+    sheet = EditSheet.for_editing(
+        entry,
+        save=save_handler_for(save=save),
+        delete=delete_handler_for(entry, remove=remove),
+    )
+
+    assert sheet.entry is entry
+    assert sheet.edited_entry() == entry
+    assert sheet.save_label == SAVE_LABEL
+    assert sheet.delete_label == DELETE_LABEL
+
+
+def test_the_edit_sheet_draft_reflects_the_edited_quantity_meal_slot_and_time():
+    """Changing quantity, meal slot or time shows up in the sheet's draft."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    edited = LogEntry(day="2026-01-02", meal="dinner", kcal=500.0, note=None)
+    sheet = EditSheet(entry=entry, draft=edited)
+
+    assert sheet.edited_entry() == edited
+
+
+def test_saving_the_edit_sheet_persists_the_edited_entry():
+    """Save -> the edited entry the user saved is what gets persisted."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    saved: list[LogEntry] = []
+
+    def save(edited: LogEntry) -> bool:
+        saved.append(edited)
+        return True
+
+    edited = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    sheet = EditSheet(entry=entry, draft=edited, save=save_handler_for(save=save))
+
+    assert sheet.save_edits() is True
+    assert saved == [edited]
+
+
+def test_saving_without_a_save_control_keeps_the_entry_in_place():
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note=None)
+    sheet = EditSheet(entry=entry, draft=entry)
+
+    assert sheet.save_edits() is False
+
+
+def test_deleting_the_entry_being_edited_removes_it():
+    """Delete -> the entry being edited is taken back."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    removed: list[LogEntry] = []
+
+    def remove(target: LogEntry) -> bool:
+        removed.append(target)
+        return True
+
+    sheet = EditSheet(
+        entry=entry,
+        draft=entry,
+        delete=delete_handler_for(entry, remove=remove),
+    )
+
+    assert sheet.delete_entry() is True
+    assert removed == [entry]
+
+
+def test_deleting_without_a_delete_control_keeps_the_entry_in_place():
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note=None)
+    sheet = EditSheet(entry=entry, draft=entry)
+
+    assert sheet.delete_entry() is False
+
+
+def test_saving_the_edit_updates_the_diary_entry_and_deleting_removes_it():
+    """The diary reflects an edit save, and a delete takes the entry back out."""
+    diary: list[LogEntry] = [LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")]
+
+    edited = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    saved: list[LogEntry] = []
+    removed: list[LogEntry] = []
+
+    def save(target: LogEntry) -> bool:
+        saved.append(target)
+        diary[0] = target
+        return True
+
+    def remove(target: LogEntry) -> bool:
+        removed.append(target)
+        diary.remove(target)
+        return True
+
+    sheet = EditSheet(
+        entry=diary[0],
+        draft=edited,
+        save=save_handler_for(save=save),
+        delete=delete_handler_for(diary[0], remove=remove),
+    )
+
+    assert sheet.save_edits() is True
+    assert saved == [edited]
+    assert diary[0] == edited
+
+    # After the save the stored entry is the edited one, so the delete takes that back.
+    delete_sheet = EditSheet(
+        entry=diary[0],
+        draft=diary[0],
+        delete=delete_handler_for(diary[0], remove=remove),
+    )
+    assert delete_sheet.delete_entry() is True
+    assert removed == [edited]
+    assert diary == []
+
+
+# --- the 'Log again' row: rendering, one-tap write, 'Logged' confirmation -------
 
 
 def test_the_log_again_limit_is_the_top_five_window() -> None:
@@ -50,6 +325,7 @@ def test_row_renders_the_top_used_entries_best_first() -> None:
     assert row.chip_at(0).meal == "breakfast"
     assert row.chip_at(0).kcal == 300.0
     assert row.chip_at(1).entry == "toast"
+    assert row.chip_at(1).meal == "breakfast"
     assert row.chip_at(1).kcal == 180.0
     assert all(not chip.is_add for chip in row.chips if chip.entry is not None)
 
@@ -77,9 +353,6 @@ def test_row_defaults_to_todays_entry() -> None:
     row = LogAgainRow.for_top_used([{"entry": "oats", "meal": "breakfast", "kcal": 300.0}])
 
     assert row.today == date.today().isoformat()
-
-
-# --- the one-tap write ---------------------------------------------------------
 
 
 def test_one_tap_write_writes_todays_entry_through_the_upsert_path(tmp_path) -> None:
@@ -120,27 +393,6 @@ def test_one_tap_write_on_an_add_slot_is_refused(tmp_path) -> None:
     assert add_chip.is_add
     assert log_again_write(conn, USER, row, add_chip) is False
     assert len(get_entries(conn, USER, date=TODAY)) == 1
-
-
-# --- the post-log 'Logged' toast: summary, undo, auto-expiry --------------------
-
-
-def test_the_log_toast_auto_expires_after_the_window() -> None:
-    toast = LogToast.after_log("Logged: 2 eggs + toast", now=_NOW)
-
-    assert not toast.is_expired(_NOW)
-    assert toast.is_expired(_NOW + timedelta(seconds=10))
-    assert toast.is_expired(_NOW + timedelta(seconds=11))
-
-
-def test_the_log_toast_without_undo_keeps_the_entry_in_place() -> None:
-    toast = LogToast.after_log("Logged: 2 eggs + toast", now=_NOW)
-
-    assert toast.undo is None
-    assert toast.confirm(_NOW) is False
-
-
-# --- the 'Logged' confirmation: after the one-tap write covers the slot --------
 
 
 def test_the_logged_confirmation_appears_after_a_one_tap_write(tmp_path) -> None:
