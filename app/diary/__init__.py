@@ -31,6 +31,21 @@ from .export import (
 )
 from .redact import DIARY_REDACTED_KEYS, redact
 from .store import DiaryStore, DiaryStoreError
+from .ui import (
+    DELETE_LABEL,
+    SAVE_LABEL,
+    TOAST_WINDOW_SECONDS,
+    UNDO_LABEL,
+    DeleteHandler,
+    EditSheet,
+    LogEntry,
+    LogToast,
+    SaveHandler,
+    UndoHandler,
+    delete_handler_for,
+    save_handler_for,
+    undo_handler_for,
+)
 
 __all__ = [
     "DIARY_SCHEMA_VERSION",
@@ -55,4 +70,18 @@ __all__ = [
     "delete_all",
     "DiaryStore",
     "DiaryStoreError",
+    # the transient toast / inline edit sheet of the diary
+    "TOAST_WINDOW_SECONDS",
+    "UNDO_LABEL",
+    "SAVE_LABEL",
+    "DELETE_LABEL",
+    "UndoHandler",
+    "SaveHandler",
+    "DeleteHandler",
+    "LogEntry",
+    "LogToast",
+    "EditSheet",
+    "undo_handler_for",
+    "save_handler_for",
+    "delete_handler_for",
 ]
