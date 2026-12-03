@@ -1,4 +1,4 @@
-"""The diary — user entries that carry their provenance.
+"""The diary — user entries that carry their provenance, and the UI pieces that ride on them.
 
 An entry here is a fact about the user's own day, and like every value foodcore
 stores it carries provenance: ``manual`` when a person wrote it, ``imported``
@@ -20,12 +20,36 @@ from .store import (
     DiaryProvenanceError,
     EntryStore,
 )
+from .ui import (
+    DELETE_LABEL,
+    SAVE_LABEL,
+    TOAST_WINDOW_SECONDS,
+    UNDO_LABEL,
+    EditSheet,
+    LogEntry,
+    LogToast,
+    delete_handler_for,
+    save_handler_for,
+    undo_handler_for,
+)
 
 
 __all__ = [
+    # the store: the single provenance-stamped entry write seam
+    "ORIGINS",
+    "PROVENANCES",
     "DiaryEntry",
     "DiaryProvenanceError",
     "EntryStore",
-    "ORIGINS",
-    "PROVENANCES",
+    # the toast / inline edit sheet: in-memory UI state over the write seam
+    "DELETE_LABEL",
+    "SAVE_LABEL",
+    "TOAST_WINDOW_SECONDS",
+    "UNDO_LABEL",
+    "EditSheet",
+    "LogEntry",
+    "LogToast",
+    "delete_handler_for",
+    "save_handler_for",
+    "undo_handler_for",
 ]
