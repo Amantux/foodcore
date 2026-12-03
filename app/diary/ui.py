@@ -1,4 +1,4 @@
-"""The diary's transient toast and inline edit sheet.
+"""The diary's transient toast and inline edit sheet: summary, undo, save, delete.
 
 After a successful log the diary shows a transient toast that carries the logged
 summary and an Undo control. The toast is time-boxed: it auto-expires after
