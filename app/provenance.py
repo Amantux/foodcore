@@ -88,6 +88,23 @@ def _require_license(value: Any) -> str:
     return " AND ".join(sorted(set(terms)))
 
 
+#: Bounded length for caller-supplied provenance trace fields: ``version`` and
+#: ``source_id``. A value longer than this cannot be cited reliably and is
+#: treated as hostile or sloppy input rather than stored.
+MAX_PROVENANCE_FIELD_LEN = 128
+
+
+def _reject_control_characters(value: str, field: str) -> None:
+    """Refuse C0 (<0x20) and C1 (0x7F-0x9F) control characters.
+
+    A newline or escape inside a version or source id would corrupt fingerprints,
+    stored keys and log lines, so construction fails loudly instead.
+    """
+    for ch in value:
+        if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F:
+            raise ValueError(f"provenance {field} {value!r} contains a control character")
+
+
 # --------------------------------------------------------------------------
 # The records
 # --------------------------------------------------------------------------
@@ -119,6 +136,19 @@ class Provenance:
                 "provenance version is required: it is what lets a stored value be "
                 'traced to the rule that produced it (e.g. "convert/1")'
             )
+        version = str(self.version)
+        if len(version) > MAX_PROVENANCE_FIELD_LEN:
+            raise ValueError(
+                f"provenance version must be at most {MAX_PROVENANCE_FIELD_LEN} characters, got {len(version)}"
+            )
+        _reject_control_characters(version, "version")
+
+        source_id = str(self.source_id)
+        if len(source_id) > MAX_PROVENANCE_FIELD_LEN:
+            raise ValueError(
+                f"provenance source_id must be at most {MAX_PROVENANCE_FIELD_LEN} characters, got {len(source_id)}"
+            )
+        _reject_control_characters(source_id, "source_id")
 
     def to_dict(self) -> dict[str, Any]:
         return {

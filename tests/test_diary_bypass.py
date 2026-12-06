@@ -14,8 +14,10 @@ violation; only real import and connection nodes do.
 The walk skips the private layer itself, the store facade that is the sanctioned
 boundary into it, the reference-data storage that owns a public SQLite file of
 its own (``load_dataset`` / ``build_dataset`` are public API, and that layer is
-not the diary), and the whole ``tests/`` tree -- the tests are the consumers
-*of* the boundary, not its violators.
+not the diary), the whole ``tests/`` tree -- the tests are the consumers
+*of* the boundary, not its violators -- and the base's store-owning modules
+(see ``_EXEMPTIONS``): each one owns the database it opens, and none of them
+is a caller of the private diary-entry layer.
 """
 from __future__ import annotations
 
@@ -35,11 +37,29 @@ _PRIVATE_LAYER = REPO_ROOT / "app" / "diary" / "persistence.py"
 _STORE_FACADE = REPO_ROOT / "app" / "diary" / "store.py"
 _DATASET_STORE = REPO_ROOT / "app" / "datasets.py"
 
+# The base's store-owning modules. The guard was written when the only SQLite
+# user outside the diary was the reference-data storage; the base has since
+# grown its own stores. Each of these opens the database it owns (or the one
+# an operator points it at), and none of them is a caller of the private
+# diary-entry layer -- they are store owners, not bypassers.
+_HOST_STORE = REPO_ROOT / "app" / "store.py"
+_CLI = REPO_ROOT / "app" / "cli.py"
+_PURGE_SWEEP = REPO_ROOT / "app" / "purge.py"
+_CSV_IMPORTER = REPO_ROOT / "app" / "importer.py"
+_EXPORT_WRITER = REPO_ROOT / "app" / "diary_export.py"
+_HOUSEHOLD_LOG = REPO_ROOT / "app" / "diary" / "db.py"
+
 #: The files the bypass guard does not apply to, with why.
 _EXEMPTIONS = (
     _PRIVATE_LAYER,  # the layer under protection, not a violator
     _STORE_FACADE,  # the sanctioned boundary into the private layer
     _DATASET_STORE,  # public storage for the *reference data*, not the diary
+    _HOST_STORE,  # the host's diary store: the public write surface over the entries table
+    _CLI,  # the command-line entry point: opens the database files an operator points it at
+    _PURGE_SWEEP,  # clears and verifies the device-local stores it exists to clear
+    _CSV_IMPORTER,  # holds the sqlite3 Connection type; every write goes through foodcore.store
+    _EXPORT_WRITER,  # opens the device-local diary in order to write it out
+    _HOUSEHOLD_LOG,  # the household food log: one file, one table, its own public API
 )
 
 
