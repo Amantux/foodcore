@@ -8,6 +8,8 @@ mutation-checked (break the guard, watch the named test go red, restore):
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from foodcore.allergens import (
@@ -369,8 +371,23 @@ def test_a_custom_exclusion_is_screened_and_recorded_in_the_version():
     assert v.allergen == "custom:coriander"
     assert v.label == "coriander"
     assert v.state is AllergenState.CONTAINS
-    assert "custom(coriander)" in screening.ruleset_version
+    version = screening.ruleset_version
+    # The version fingerprints the custom set — count plus a sha256 prefix —
+    # never the term text, and never a newline or other control character.
+    assert re.fullmatch(r"allergens/[\d.]+\+custom\(\d+:[0-9a-f]{12}\)", version)
+    assert "coriander" not in version
+    assert not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in version)
     assert v.permitted_under(AvoidancePolicy.STRICT) is False
+
+    # The fingerprint is stable for an identical custom set and differs for a
+    # different one: the version is a hash of the set, not a join of the terms.
+    assert screen(["1 tbsp chopped coriander"], profile).ruleset_version == version
+    other = screen(
+        ["1 tbsp chopped coriander"],
+        SensitivityProfile(allergens=(), custom_exclusions=("cumin",)),
+    ).ruleset_version
+    assert other != version
+    assert "cumin" not in other
 
 
 def test_a_custom_exclusion_not_present_is_the_fourth_state_not_safe():
