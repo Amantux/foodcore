@@ -1,4 +1,20 @@
-"""Diary — the SQLite store for a household's food log, and the UI pieces that ride on it."""
+"""The diary — user entries that carry their provenance, and the UI pieces that ride on them.
+
+An entry here is a fact about the user's own day, and like every value foodcore
+stores it carries provenance: ``manual`` when a person wrote it, ``imported``
+when it arrived through an import. The provenance is a closed vocabulary (see
+``foodcore.diary.store.PROVENANCES``) and the only way an entry is created or
+updated is :meth:`EntryStore.upsert`, which validates it.
+
+THE CONTRACT, in one line, at the seam that enforces it::
+
+    the synced store only ever receives final entries with valid provenance;
+    snapshots never cross.
+
+The package also carries the household SQLite food log
+(:mod:`foodcore.diary.db`): one file, one table, no stored totals.
+"""
+from __future__ import annotations
 
 from .db import (
     DEFAULT_DB_PATH,
@@ -10,6 +26,13 @@ from .db import (
     init_db,
     list_entries,
     update_entry,
+)
+from .store import (
+    ORIGINS,
+    PROVENANCES,
+    DiaryEntry,
+    DiaryProvenanceError,
+    EntryStore,
 )
 from .ui import (
     DELETE_LABEL,
@@ -25,7 +48,13 @@ from .ui import (
 )
 
 __all__ = [
-    # the store: one SQLite file, one table, no stored totals
+    # the store: the single provenance-stamped entry write seam
+    "ORIGINS",
+    "PROVENANCES",
+    "DiaryEntry",
+    "DiaryProvenanceError",
+    "EntryStore",
+    # the SQLite household food log: one file, one table, no stored totals
     "DEFAULT_DB_PATH",
     "add_entry",
     "day_totals",
@@ -35,7 +64,7 @@ __all__ = [
     "init_db",
     "list_entries",
     "update_entry",
-    # the toast / inline edit sheet: in-memory UI state over the store
+    # the toast / inline edit sheet: in-memory UI state over the write seam
     "DELETE_LABEL",
     "SAVE_LABEL",
     "TOAST_WINDOW_SECONDS",
