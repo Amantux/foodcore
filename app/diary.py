@@ -13,6 +13,11 @@ minted. That split keeps the removal next to the storage it may remove while the
 toast stays a small, clock-driven piece of state that a host renders and a user
 acts on.
 
+The same split carries the mutation hook: the handlers mint their writes with the
+refresh hook of the component that owns the entries, so the summary card a host
+renders is refreshed from the store after every log/edit/undo -- and rolled back
+on a failed one -- instead of lagging the mutation.
+
 Only the last logged entry is ever undoable. Each successful log mints a fresh
 recent-entry pointer and a fresh undo handler; no history is kept, so an Undo can
 only ever take back the entry it was minted for.
@@ -130,11 +135,19 @@ SaveHandler = Callable[[LogEntry], bool]
 #: The one-tap Delete: take back the diary entry being edited. Returns whether it went through.
 DeleteHandler = Callable[[], bool]
 
+#: The mutation hook: the single function the owning component supplies to refresh
+#: the summary card after a log/edit/undo mutation. It recomputes the card from
+#: the store -- or applies the optimistic entry -- before rendering, and on a
+#: failed mutation rolls the display back: recomputing an unchanged store yields
+#: the pre-mutation truth, so the card never lags a mutation or keeps a stale one.
+RefreshHandler = Callable[[], None]
+
 
 def undo_handler_for(
     entry: LogEntry,
     *,
     remove: Callable[[LogEntry], bool],
+    refresh: RefreshHandler | None = None,
 ) -> UndoHandler:
     """Mint the one-tap Undo handler that takes back the just-logged ``entry``.
 
@@ -143,10 +156,17 @@ def undo_handler_for(
     to ``remove``, the storage-facing callable of the component that owns the
     entries. The toast's auto-expiry window is enforced by the toast itself before
     it ever reaches the handler.
+
+    ``refresh`` is the mutation hook: after the undo attempt it recomputes the
+    summary card, so the card never lags a mutation and -- on a failed undo --
+    rolls the display back rather than leaving a stale card behind.
     """
 
     def _undo() -> bool:
-        return bool(remove(entry))
+        went_through = bool(remove(entry))
+        if refresh is not None:
+            refresh()
+        return went_through
 
     return _undo
 
@@ -154,6 +174,7 @@ def undo_handler_for(
 def save_handler_for(
     *,
     save: Callable[[LogEntry], bool],
+    refresh: RefreshHandler | None = None,
 ) -> SaveHandler:
     """Mint the one-tap Save handler that persists an edited diary entry.
 
@@ -163,10 +184,17 @@ def save_handler_for(
     entries. The diary owns no schema of its own, so persisting an edit is the
     host's upsert and nothing more: saving an edited entry may mint a fresh write
     when the edit moves it to another day or meal slot.
+
+    ``refresh`` is the mutation hook: after the save attempt it recomputes the
+    summary card, so the card never lags a mutation and -- on a failed save --
+    rolls the display back rather than leaving a stale card behind.
     """
 
     def _save(entry: LogEntry) -> bool:
-        return bool(save(entry))
+        went_through = bool(save(entry))
+        if refresh is not None:
+            refresh()
+        return went_through
 
     return _save
 
@@ -175,16 +203,24 @@ def delete_handler_for(
     entry: LogEntry,
     *,
     remove: Callable[[LogEntry], bool],
+    refresh: RefreshHandler | None = None,
 ) -> DeleteHandler:
     """Mint the one-tap Delete handler that takes back the diary entry being edited.
 
     The handler closes over the entry being edited and delegates the removal to
     ``remove``, the storage-facing callable of the component that owns the
     entries.
+
+    ``refresh`` is the mutation hook: after the delete attempt it recomputes the
+    summary card, so the card never lags a mutation and -- on a failed delete --
+    rolls the display back rather than leaving a stale card behind.
     """
 
     def _delete() -> bool:
-        return bool(remove(entry))
+        went_through = bool(remove(entry))
+        if refresh is not None:
+            refresh()
+        return went_through
 
     return _delete
 
