@@ -10,15 +10,24 @@
 
 - [ ] Tests pass: `python -m pytest -q` and `ruff check .`.
 
-## Ready for PR — diary release gates
+## Accessibility — required for PRs touching the one-tap edit / undo / re-log flows
 
-Required before a PR that ships the diary undo / re-log surface (ideas 37 / 32 / 31 / 16 / 9) may merge.
+Required for implementation PRs that touch the one-tap **edit / undo / re-log**
+quick-action flows (ideas 9 / 16). Skip this section for PRs that do not touch
+those flows.
 
-The three release gates are defined once, in the single source of truth,
-[`docs/release-checklist.md`](docs/release-checklist.md). The gates are owner-attested,
-not CI-enforced, and are **not** restated here — this checklist points at the doc
-instead of duplicating the gate list.
+Single source of truth: [`docs/a11y-quick-actions.md`](docs/a11y-quick-actions.md).
 
-- [ ] Release gates checked against [`docs/release-checklist.md`](docs/release-checklist.md).
+Quoting the checklist from [`docs/a11y-quick-actions.md`](docs/a11y-quick-actions.md):
 
-- [ ] Owner attestation: the PR author / owner attests that gates (a), (b) and (c) are green, quoting the doc in this PR.
+- [ ] **Quick actions are real buttons.** Every quick action (edit, undo, re-log) is a real `<button>`, not a `<div>` or icon-only element.
+- [ ] **Quick actions have names.** Every quick action has a text label or `aria-label` naming the action and the entry, e.g. `Undo last entry: oatmeal with banana`.
+- [ ] **Undo/redo confirmations are announced.** Undo/redo confirmations use `role="status"` or `aria-live="polite"`.
+- [ ] **Focus returns to the action button after undo/re-log.**
+- [ ] **No state is signalled by colour alone** — icon + text.
+- [ ] **Touch targets are at least 44×44px.**
+- [ ] **Keyboard-only and 200% zoom pass verified and documented in the PR.**
+- [ ] **This checklist is the single source of truth** for the one-tap quick-action flows, and idea 16 / 9 implementation PRs reference it.
+
+> **Reviewer gate:** before merge, a reviewer must verify that the keyboard-only and
+> 200% zoom pass is documented in the PR before merge.

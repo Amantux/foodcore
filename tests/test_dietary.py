@@ -6,6 +6,8 @@ uncertainty and unscreened text are never reported as compatible.
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from foodcore.allergens import AllergenState, AvoidancePolicy, SensitivityProfile, screen
@@ -274,6 +276,45 @@ def test_a_custom_diet_is_screened_and_recorded_in_the_version():
     assert any(ev.match_kind == "custom_exclusion" for ev in v.evidence)
     assert "custom(no_nightshades" in screening.ruleset_version
     assert v.permitted_under(DietPolicy.STRICT) is False
+
+
+def test_a_custom_diet_version_is_the_hashed_key_shape_and_the_key_is_validated():
+    custom = CustomDiet(key="no_nightshades", label="No nightshades",
+                        exclusions=("tomato", "aubergine", "potato"))
+    screening = screen_diets(["2 tomatoes", "1 onion"], ("vegan",), custom=custom)
+    v = screening.verdict("no_nightshades")
+    version = screening.ruleset_version
+    # The version is +custom(key/N:digest) — the user-chosen key plus a hash of
+    # the exclusion set, never the term text itself.
+    assert version.startswith("dietary/")
+    assert re.fullmatch(
+        r"dietary/[\d.]+\+custom\([a-z0-9_-]{1,32}/\d+:[0-9a-f]{12}\)", version
+    )
+    assert v.state is DietState.INCOMPATIBLE
+    assert any(ev.match_kind == "custom_exclusion" for ev in v.evidence)
+    assert v.permitted_under(DietPolicy.STRICT) is False
+
+    with pytest.raises(ValueError, match="custom diet key"):
+        screen_diets(
+            ["1 onion"], ("vegan",),
+            custom=CustomDiet(key="Nightshades!", label="No nightshades",
+                              exclusions=("tomato",)),
+        )
+
+
+def test_a_custom_exclusion_term_of_a_million_characters_is_rejected():
+    """The boundary refuses an unbounded user-named term rather than screening it."""
+    with pytest.raises(ValueError):
+        screen(
+            ["1 onion"],
+            SensitivityProfile(allergens=(), custom_exclusions=("x" * (1024 * 1024),)),
+        )
+    with pytest.raises(ValueError):
+        screen_diets(
+            ["1 onion"], ("vegan",),
+            custom=CustomDiet(key="no_nightshades", label="No nightshades",
+                              exclusions=("x" * (1024 * 1024),)),
+        )
 
 
 def test_a_custom_diet_with_nothing_matching_is_not_a_certification():

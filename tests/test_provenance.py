@@ -97,6 +97,44 @@ def test_version_is_required():
         prov(version="  ")
 
 
+def test_version_within_bounds_is_accepted():
+    # The bound is inclusive at 128 characters: a normal version like
+    # "convert/1" and a maximal one both construct fine.
+    assert prov(version="convert/1").version == "convert/1"
+    assert prov(version="x" * 128).version == "x" * 128
+
+
+def test_version_over_length_is_rejected():
+    # A version is what lets a stored value be traced; an unbounded one could
+    # be stuffed with anything, so it is capped.
+    with pytest.raises(ValueError, match="at most 128"):
+        prov(version="v/" + "x" * 128)
+
+
+def test_source_id_over_length_is_rejected():
+    with pytest.raises(ValueError, match="at most 128"):
+        prov(source_id="x" * 129)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["convert/1\n", "convert/1\r", "convert/1\x00", "convert/1\x7f", "convert/1\x85"],
+)
+def test_version_with_control_character_is_rejected(bad):
+    # C0 (<0x20) and C1 (0x7F-0x9F) control characters must not reach a version.
+    with pytest.raises(ValueError, match="control character"):
+        prov(version=bad)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["168893\n", "168893\x00", "168893\x7f", "168893\x9f"],
+)
+def test_source_id_with_control_character_is_rejected(bad):
+    with pytest.raises(ValueError, match="control character"):
+        prov(source_id=bad)
+
+
 def test_source_id_may_be_empty_for_internal_defaults():
     assert prov(source="internal", source_id="", license="internal").source_id == ""
 
