@@ -3,15 +3,23 @@
 Three command groups, all run by an operator (or a host app's import job), never in a
 request path:
 
-    python3 -m foodcore.cli build-usda --fdc-dir ./FoodData_Central_csv \\
+    python3 -m foodcore.cli build-usda --fdc-dir ./FoodData_Central_csv \
         --out /config/mymeal/foodcore.sqlite --dataset-version "April 2025"
 
     python3 -m foodcore.cli info --dataset /config/mymeal/foodcore.sqlite
+
+    python3 -m foodcore.cli diary export /path/to/diary-export.json
+    python3 -m foodcore.cli diary delete-all --confirm
 
 ``--dataset-version`` and ``--retrieved`` are **required** for a build because
 they become ``Provenance.dataset_version`` / ``retrieved`` on every value the
 file yields. A dataset that cannot say which snapshot it is cannot be cited,
 and an uncitable value is one this package will not serve.
+
+The diary group is the host-facing half of the diary seam: ``export`` is the
+one-tap read-only write of the device-local diary to a user-chosen JSON file,
+and ``delete-all`` is the destructive purge that follows an explicit
+confirmation. Both run against the same store the upsert seam writes.
 """
 from __future__ import annotations
 
@@ -21,7 +29,20 @@ import sqlite3
 import sys
 
 from .datasets import DatasetError, build_dataset, load_dataset
-from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .diary import (
+    DiaryStore,
+    DiaryStoreError,
+    add_entry,
+    day_totals,
+    delete_all,
+    delete_entry,
+    export_diary,
+    import_csv,
+    init_db,
+    list_entries,
+    update_entry,
+)
+from .diary.contract import DiaryContractError
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diary = sub.add_parser(
         "diary",
-        help="the household food diary: add / list / edit / delete / import",
+        help="the household food diary: add / list / edit / delete / import / export / delete-all",
     )
     diary_commands = diary.add_subparsers(dest="diary_command", required=True)
 
@@ -109,6 +130,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     diary_import.add_argument("path", help="path to the diary CSV to import")
     diary_import.add_argument("--db", default=None, help="diary store file")
+
+    diary_export = diary_commands.add_parser(
+        "export",
+        help="write the diary out to a user-chosen JSON file",
+    )
+    diary_export.add_argument("dest", help="destination JSON file for the export")
+    diary_export.add_argument(
+        "--store",
+        default=None,
+        help="diary store file (default: the device-local diary store)",
+    )
+
+    diary_delete_all = diary_commands.add_parser(
+        "delete-all",
+        help="purge every diary entry after an explicit confirmation",
+    )
+    diary_delete_all.add_argument(
+        "--confirm",
+        action="store_true",
+        default=False,
+        help="explicitly confirm the destructive delete-all",
+    )
+    diary_delete_all.add_argument(
+        "--store",
+        default=None,
+        help="diary store file (default: the device-local diary store)",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "build-usda":
@@ -201,7 +249,11 @@ def _diary(args) -> int:
         return _diary_edit(args)
     if args.diary_command == "delete":
         return _diary_delete(args)
-    return _diary_import(args)
+    if args.diary_command == "import":
+        return _diary_import(args)
+    if args.diary_command == "export":
+        return _diary_export(args)
+    return _diary_delete_all(args)
 
 
 def _diary_list(args) -> int:
@@ -291,6 +343,30 @@ def _diary_import(args) -> int:
 def _fmt_kcal(value: float) -> str:
     """Render a kcal figure without a trailing ``.0`` on whole numbers."""
     return f"{float(value):g}"
+
+
+def _diary_export(args) -> int:
+    """Write the diary store out to the user-chosen destination."""
+    try:
+        store = DiaryStore(args.store)
+        document = export_diary(store, args.dest)
+    except (DiaryStoreError, DiaryContractError, OSError) as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    print(f"exported {len(document['entries'])} diary entries to {args.dest}")
+    return 0
+
+
+def _diary_delete_all(args) -> int:
+    """Purge the diary store after an explicit confirmation."""
+    try:
+        store = DiaryStore(args.store)
+        count = delete_all(store, confirm=args.confirm)
+    except DiaryStoreError as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    print(f"deleted {count} diary entries")
+    return 0
 
 
 if __name__ == "__main__":

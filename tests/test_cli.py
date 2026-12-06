@@ -5,12 +5,20 @@ invented ids and weights — they exercise the importer's structure, not USDA's
 numbers, and nothing from them is ever shipped. (The REAL rows live in
 `tests/fixtures/usda_fdc_sample` and are asserted in `test_usda.py`.)
 """
+import json
+import logging
 import os
 
 import pytest
 
 from foodcore import load_dataset, rule_version
 from foodcore.cli import main
+from foodcore.diary import (
+    DIARY_SCHEMA_VERSION,
+    PROVENANCE_IMPORT,
+    PROVENANCE_MANUAL,
+    DiaryStore,
+)
 from foodcore.diary import db as diary_store
 from foodcore.sources.usda import UsdaImportError, load_fdc_csv
 
@@ -324,3 +332,69 @@ def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):
     assert "2026-11-27" in out
     assert "Herbal tea" in out
     assert "total: 0" in out
+
+
+# --- the diary CLI: export + confirmed delete-all -------------------------
+
+
+def _diary_entry(
+    entry_id: str, day: str, food: str, slot: str, provenance: str, notes: str = ""
+) -> dict:
+    return {
+        "entry_id": entry_id,
+        "day": day,
+        "food": food,
+        "portion": "1 cup",
+        "slot": slot,
+        "notes": notes,
+        "provenance": provenance,
+    }
+
+
+def test_diary_delete_all_without_confirmation_is_refused_by_the_cli(tmp_path, capsys):
+    store = DiaryStore(str(tmp_path / "diary.db"))
+    store.upsert(_diary_entry("e1", "2026-11-26", "rice, cooked", "dinner", PROVENANCE_MANUAL))
+
+    code = main(["diary", "delete-all", "--store", str(tmp_path / "diary.db")])
+
+    assert code == 1
+    assert len(store.list_entries()) == 1
+    assert capsys.readouterr().err.startswith("foodcore:")
+
+
+def test_diary_export_then_confirmed_delete_all_end_to_end(tmp_path, capsys, caplog):
+    """The whole diary lifecycle through the host-facing CLI surface.
+
+    Write via the upsert seam -> export to a temp file -> verify the export ->
+    delete-all with confirmation -> verify the store is empty and the audit
+    line is fact-only.
+    """
+    db = str(tmp_path / "diary.db")
+    store = DiaryStore(db)
+    store.upsert(
+        _diary_entry("e1", "2026-11-26", "rice, cooked", "dinner", PROVENANCE_MANUAL, notes="ate it quietly")
+    )
+    store.upsert(_diary_entry("e2", "2026-11-27", "beans, cooked", "dinner", PROVENANCE_IMPORT))
+
+    dest = tmp_path / "diary-export.json"
+    assert main(["diary", "export", str(dest), "--store", db]) == 0
+
+    exported = json.loads(dest.read_text(encoding="utf-8"))
+    assert set(exported) == {"schemaVersion", "entries"}
+    assert exported["schemaVersion"] == DIARY_SCHEMA_VERSION
+    assert len(exported["entries"]) == 2
+    assert [entry["entryId"] for entry in exported["entries"]] == ["e1", "e2"]
+    for entry in exported["entries"]:
+        assert entry["schemaVersion"] == DIARY_SCHEMA_VERSION
+        assert entry["provenance"] in {PROVENANCE_MANUAL, PROVENANCE_IMPORT}
+    assert exported["entries"][0]["food"] == "rice, cooked"
+    assert exported["entries"][0]["notes"] == "ate it quietly"
+
+    with caplog.at_level(logging.INFO, logger="foodcore.diary"):
+        assert main(["diary", "delete-all", "--confirm", "--store", db]) == 0
+
+    assert store.list_entries() == []
+    audit_lines = [r.getMessage() for r in caplog.records if r.name == "foodcore.diary"]
+    assert len(audit_lines) == 1
+    assert audit_lines[0].startswith("diary deleted: entries=2 at ")
+    assert "rice, cooked" not in audit_lines[0]
