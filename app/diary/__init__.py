@@ -18,6 +18,9 @@ On top of the seam sit the UI pieces — the transient post-log toast with its
 one-tap Undo, and the inline edit sheet — which own only their in-memory state
 and delegate every write to handlers supplied by the component that owns the
 entries.
+
+The package also carries the household SQLite food log
+(:mod:`foodcore.diary.db`): one file, one table, no stored totals.
 """
 from __future__ import annotations
 
@@ -28,6 +31,17 @@ from .contract import (
     Entry,
     PROVENANCE_VOCABULARY,
     UndoSnapshot,
+)
+from .db import (
+    DEFAULT_DB_PATH,
+    add_entry,
+    day_totals,
+    delete_entry,
+    get_entry,
+    import_csv,
+    init_db,
+    list_entries,
+    update_entry,
 )
 from .store import (
     ORIGINS,
@@ -49,7 +63,6 @@ from .ui import (
     undo_handler_for,
 )
 
-
 __all__ = [
     # the contract: the one versioned entry shape and its closed vocabulary
     "CONTRACT_VERSION",
@@ -64,6 +77,16 @@ __all__ = [
     "DiaryEntry",
     "DiaryProvenanceError",
     "EntryStore",
+    # the SQLite household food log: one file, one table, no stored totals
+    "DEFAULT_DB_PATH",
+    "add_entry",
+    "day_totals",
+    "delete_entry",
+    "get_entry",
+    "import_csv",
+    "init_db",
+    "list_entries",
+    "update_entry",
     # the toast / inline edit sheet: in-memory UI state over the write seam
     "DELETE_LABEL",
     "SAVE_LABEL",
