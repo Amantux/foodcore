@@ -10,9 +10,23 @@ THE CONTRACT, in one line, at the seam that enforces it::
 
     the synced store only ever receives final entries with valid provenance;
     snapshots never cross.
+
+The package also carries the household SQLite food log
+(:mod:`foodcore.diary.db`): one file, one table, no stored totals.
 """
 from __future__ import annotations
 
+from .db import (
+    DEFAULT_DB_PATH,
+    add_entry,
+    day_totals,
+    delete_entry,
+    get_entry,
+    import_csv,
+    init_db,
+    list_entries,
+    update_entry,
+)
 from .store import (
     ORIGINS,
     PROVENANCES,
@@ -38,7 +52,6 @@ from .ui import (
     undo_handler_for,
 )
 
-
 __all__ = [
     # the store: the single provenance-stamped entry write seam
     "ORIGINS",
@@ -46,6 +59,16 @@ __all__ = [
     "DiaryEntry",
     "DiaryProvenanceError",
     "EntryStore",
+    # the SQLite household food log: one file, one table, no stored totals
+    "DEFAULT_DB_PATH",
+    "add_entry",
+    "day_totals",
+    "delete_entry",
+    "get_entry",
+    "import_csv",
+    "init_db",
+    "list_entries",
+    "update_entry",
     # the toast / inline edit sheet / 'Log again' row: in-memory UI state over
     # the write seam, and the one-tap re-log that writes through foodcore.store
     "DELETE_LABEL",
