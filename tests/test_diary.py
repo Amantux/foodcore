@@ -310,6 +310,117 @@ def test_saving_the_edit_updates_the_diary_entry_and_deleting_removes_it():
     assert diary == []
 
 
+def test_the_mutation_hook_refreshes_the_summary_card_after_a_successful_undo():
+    """After a log mutation the summary card refresh recomputes from the store."""
+    diary: list[LogEntry] = [
+        LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked"),
+    ]
+    just_logged = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    diary.append(just_logged)
+
+    def remove(target: LogEntry) -> bool:
+        diary.remove(target)
+        return True
+
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    toast = LogToast.after_log(
+        "Logged: pizza",
+        entry=just_logged,
+        undo=undo_handler_for(just_logged, remove=remove, refresh=refresh),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is True
+    assert just_logged not in diary
+    assert refreshes == [True]
+
+
+def test_the_mutation_hook_refreshes_the_summary_card_after_a_successful_save():
+    """After an edit mutation the summary card refresh recomputes from the store."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note=None)
+    diary: list[LogEntry] = [entry]
+    edited = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+
+    def save(target: LogEntry) -> bool:
+        diary[0] = target
+        return True
+
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    sheet = EditSheet(
+        entry=entry,
+        draft=edited,
+        save=save_handler_for(save=save, refresh=refresh),
+    )
+
+    assert sheet.save_edits() is True
+    assert diary[0] == edited
+    assert refreshes == [True]
+
+
+def test_the_mutation_hook_refreshes_the_summary_card_after_a_successful_delete():
+    """After a delete mutation the summary card refresh recomputes from the store."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    diary: list[LogEntry] = [entry]
+
+    def remove(target: LogEntry) -> bool:
+        diary.remove(target)
+        return True
+
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    sheet = EditSheet(
+        entry=entry,
+        draft=entry,
+        delete=delete_handler_for(entry, remove=remove, refresh=refresh),
+    )
+
+    assert sheet.delete_entry() is True
+    assert diary == []
+    assert refreshes == [True]
+
+
+def test_a_failed_mutation_still_refreshes_so_the_card_does_not_stay_stale():
+    """A failed mutation rolls the card back: the hook recomputes the unchanged store."""
+    diary: list[LogEntry] = [
+        LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked"),
+    ]
+    just_logged = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    diary.append(just_logged)
+
+    def remove(target: LogEntry) -> bool:
+        return False
+
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    toast = LogToast.after_log(
+        "Logged: pizza",
+        entry=just_logged,
+        undo=undo_handler_for(just_logged, remove=remove, refresh=refresh),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is False
+    # The undo did not go through, so the diary kept the just-logged entry; the
+    # mutation hook recomputed anyway, and the card rolled back to that truth
+    # instead of keeping a stale value.
+    assert len(diary) == 2
+    assert refreshes == [True]
+
+
 # --- the 'Log again' row: rendering, one-tap write, 'Logged' confirmation -------
 
 
