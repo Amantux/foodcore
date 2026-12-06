@@ -1,4 +1,5 @@
-"""Behavioral tests for the diary's transient toast, inline edit sheet and full delete.
+"""The diary: the transient toast / inline edit sheet, the provenance-stamped
+write seam, the SQLite store it rides on, and the full-delete flow.
 
 The diary's user-facing behaviors are contracts, so the tests drive them: the
 post-log toast and its undo window, the inline edit sheet's save and delete, and
@@ -9,7 +10,12 @@ They assert concrete behavior — the names the user hears, the copy they read, 
 order focus moves through — rather than restating module constants against
 themselves.
 """
+
+import os
+import sqlite3
 from datetime import datetime, timedelta
+
+import pytest
 
 from foodcore.diary import (
     DELETE_CONFIRM_VARIANT,
@@ -23,7 +29,10 @@ from foodcore.diary import (
     UNDO_LABEL,
     DeleteButton,
     DeleteConfirmation,
+    DiaryEntry,
+    DiaryProvenanceError,
     EditSheet,
+    EntryStore,
     LogEntry,
     LogToast,
     delete_handler_for,
@@ -31,6 +40,9 @@ from foodcore.diary import (
     save_handler_for,
     undo_handler_for,
 )
+from foodcore.diary import db
+
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sample.csv")
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0)
 
@@ -409,6 +421,291 @@ def test_a_failed_mutation_still_refreshes_so_the_card_does_not_stay_stale():
     # instead of keeping a stale value.
     assert len(diary) == 2
     assert refreshes == [True]
+
+
+# --- the diary write seam — the only way an entry is created or updated ------
+
+
+def _entry(eid: str, text: str) -> DiaryEntry:
+    return DiaryEntry(id=eid, text=text, provenance="manual")
+
+
+# --- provenance: the diary's closed CHECK enum ---------------------------
+
+@pytest.mark.parametrize("ok", ["manual", "imported"])
+def test_provenance_within_the_check_enum_is_accepted(ok):
+    store = EntryStore()
+    entry = DiaryEntry(id="d1", text="ate the rice", provenance=ok)
+    store.upsert(entry, ok, origin="synced")
+    assert store.get("d1") is not None
+    assert store.get("d1").provenance == ok
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "Manual", "IMPORTED", "manual ", "guessed", "derived", None, 3],
+)
+def test_provenance_outside_the_check_enum_is_refused(bad):
+    store = EntryStore()
+    with pytest.raises(ValueError):
+        store.upsert(_entry("d1", "note"), bad, origin="synced")
+
+
+def test_provenance_error_names_the_accepted_values():
+    with pytest.raises(DiaryProvenanceError) as exc:
+        EntryStore().upsert(_entry("d1", "note"), "guessed", origin="synced")
+    message = str(exc.value)
+    assert "guessed" in message
+    for ok in ("manual", "imported"):
+        assert ok in message
+
+
+# --- the synced store only ever receives final entries -------------------
+
+def test_synced_store_row_is_written_with_the_provenance_stamped():
+    store = EntryStore()
+    store.upsert(_entry("d1", "ate the rice"), "manual", origin="synced")
+    assert store.get("d1") == DiaryEntry(
+        id="d1", text="ate the rice", provenance="manual"
+    )
+
+
+def test_device_local_write_writes_a_snapshot_and_not_the_synced_store():
+    store = EntryStore()
+    store.upsert(_entry("d1", "ate the rice"), "manual", origin="device-local")
+    assert store.snapshot("d1") is not None  # undo snapshot written...
+    assert store.get("d1") is None  # ...and never entered the synced store.
+
+
+def test_synced_write_purges_the_stale_device_local_snapshot():
+    store = EntryStore()
+    store.upsert(
+        DiaryEntry(id="d1", text="ate the rice", provenance="imported"),
+        "imported",
+        origin="device-local",
+    )
+    store.upsert(
+        DiaryEntry(id="d1", text="ate the rice", provenance="imported"),
+        "imported",
+        origin="synced",
+    )
+    assert store.get("d1") is not None
+    assert store.snapshot("d1") is None  # a final entry supersedes the snapshot.
+
+
+# --- undo / re-log preserve the original provenance ----------------------
+
+def test_relog_preserves_the_original_provenance():
+    store = EntryStore()
+    store.upsert(
+        DiaryEntry(id="d1", text="ate the rice", provenance="imported"),
+        "imported",
+        origin="device-local",
+    )
+    snap = store.snapshot("d1")
+    assert snap is not None
+    assert snap.provenance == "imported"
+
+    # Undo + re-log: the re-logged entry re-carries the ORIGINAL provenance
+    # through the seam, never a default to manual.
+    store.upsert(
+        DiaryEntry(id="d1", text="ate the rice", provenance=snap.provenance),
+        snap.provenance,
+        origin="synced",
+    )
+    assert store.get("d1").provenance == "imported"
+
+
+def test_origin_outside_the_known_set_is_refused():
+    with pytest.raises(ValueError):
+        EntryStore().upsert(_entry("d1", "note"), "manual", origin="who-knows")
+
+
+# --- the entry's carried provenance is authoritative ------------------------
+
+def test_caller_arg_provenance_disagreeing_with_the_entry_is_refused():
+    store = EntryStore()
+    entry = DiaryEntry(id="d1", text="ate the rice", provenance="imported")
+    with pytest.raises(DiaryProvenanceError):
+        store.upsert(entry, "manual", origin="synced")
+    with pytest.raises(DiaryProvenanceError):
+        store.upsert(entry, "manual", origin="device-local")
+
+
+def test_relog_of_an_imported_entry_keeps_imported_provenance():
+    store = EntryStore()
+    entry = DiaryEntry(id="d1", text="ate the rice", provenance="imported")
+
+    # Device-local write / re-save keeps the imported provenance in the snapshot.
+    store.upsert(entry, "imported", origin="device-local")
+    store.upsert(entry, "imported", origin="device-local")
+    assert store.snapshot("d1") is not None
+    assert store.snapshot("d1").provenance == "imported"
+
+    # Synced re-log keeps the imported provenance and never flips to manual.
+    store.upsert(entry, "imported", origin="synced")
+    assert store.get("d1") is not None
+    assert store.get("d1") == DiaryEntry(
+        id="d1", text="ate the rice", provenance="imported"
+    )
+
+
+def test_overwrite_of_a_synced_entry_with_a_different_provenance_is_refused():
+    store = EntryStore()
+    store.upsert(
+        DiaryEntry(id="d1", text="ate the rice", provenance="imported"),
+        "imported",
+        origin="synced",
+    )
+    with pytest.raises(DiaryProvenanceError):
+        store.upsert(
+            DiaryEntry(id="d1", text="ate the rice", provenance="manual"),
+            "manual",
+            origin="synced",
+        )
+    # The refused write left the final entry untouched.
+    assert store.get("d1") == DiaryEntry(
+        id="d1", text="ate the rice", provenance="imported"
+    )
+
+
+def test_valid_same_provenance_upsert_still_passes():
+    store = EntryStore()
+    store.upsert(
+        DiaryEntry(id="d1", text="ate the rice", provenance="imported"),
+        "imported",
+        origin="synced",
+    )
+    store.upsert(
+        DiaryEntry(id="d1", text="cooked the rice", provenance="imported"),
+        "imported",
+        origin="synced",
+    )
+    assert store.get("d1") is not None
+    assert store.get("d1").text == "cooked the rice"
+    assert store.get("d1").provenance == "imported"
+
+
+# --- the SQLite household food log — one file, one table, no stored totals --
+
+
+@pytest.fixture()
+def conn(tmp_path):
+    conn = sqlite3.connect(str(tmp_path / "diary.db"))
+    db.init_db(conn)
+    yield conn
+    conn.close()
+
+
+def _table_names(conn) -> "set[str]":
+    return {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+
+
+def test_init_db_creates_only_the_entries_table(conn):
+    assert _table_names(conn) == {"entries"}
+
+
+def test_add_get_and_list_roundtrip(conn):
+    entry_id = db.add_entry("2026-11-25", "Dinner", kind="meal", kcal=600.0, db=conn)
+
+    row = db.get_entry(entry_id, db=conn)
+    assert row is not None
+    assert row["title"] == "Dinner"
+    assert row["kind"] == "meal"
+    assert row["kcal"] == 600.0
+
+    entries = db.list_entries(db=conn)
+    assert [entry["id"] for entry in entries] == [entry_id]
+
+
+def test_list_entries_are_newest_first(conn):
+    older = db.add_entry("2026-11-24", "Lunch", kcal=500.0, db=conn)
+    newer = db.add_entry("2026-11-25", "Dinner", kcal=700.0, db=conn)
+
+    entries = db.list_entries(db=conn)
+    assert [entry["id"] for entry in entries] == [newer, older]
+
+
+def test_update_entry_writes_only_the_given_fields(conn):
+    entry_id = db.add_entry("2026-11-25", "Dinner", kcal=600.0, db=conn)
+
+    updated = db.update_entry(entry_id, {"kcal": 650.0, "title": "Feast"}, db=conn)
+    assert updated is not None
+    assert updated["kcal"] == 650.0
+    assert updated["title"] == "Feast"
+    assert updated["when"] == "2026-11-25"
+
+
+def test_delete_entry_removes_the_row(conn):
+    entry_id = db.add_entry("2026-11-25", "Dinner", db=conn)
+
+    assert db.delete_entry(entry_id, db=conn) is True
+    assert db.get_entry(entry_id, db=conn) is None
+    assert db.delete_entry(entry_id, db=conn) is False
+
+
+def test_day_totals_sum_kcal_per_day_ignoring_nulls(conn):
+    db.add_entry("2026-11-25", "Breakfast", kcal=300.0, db=conn)
+    db.add_entry("2026-11-25", "Lunch", kcal=400.0, db=conn)
+    db.add_entry("2026-11-26", "Dinner", kcal=500.0, db=conn)
+    db.add_entry("2026-11-26", "Snack", kcal=None, db=conn)
+
+    assert db.day_totals(db=conn) == {"2026-11-25": 700.0, "2026-11-26": 500.0}
+
+
+def test_day_totals_counts_an_all_null_day_as_zero(conn):
+    db.add_entry("2026-11-27", "Tea", kcal=None, db=conn)
+
+    assert db.day_totals(db=conn) == {"2026-11-27": 0.0}
+
+
+def test_kind_must_be_meal_or_food(conn):
+    with pytest.raises(sqlite3.IntegrityError):
+        db.add_entry("2026-11-25", "Snack", kind="bogus", db=conn)
+
+
+def test_source_must_be_manual_or_imported(conn):
+    with pytest.raises(sqlite3.IntegrityError):
+        db.add_entry("2026-11-25", "Snack", source="gps", db=conn)
+
+
+def test_import_csv_loads_the_committed_fixture(conn):
+    """The committed sample fixture imports cleanly and lands as source='imported'."""
+    assert db.import_csv(FIXTURE, db=conn) == 4
+
+    entries = db.list_entries(db=conn)
+    assert len(entries) == 4
+    assert all(entry["source"] == "imported" for entry in entries)
+    assert all(entry["kind"] == "food" for entry in entries)
+
+    # The row with an empty kcal cell lands as NULL, not as a guess.
+    unmeasured = [entry for entry in entries if entry["title"] == "Herbal tea"]
+    assert len(unmeasured) == 1
+    assert unmeasured[0]["kcal"] is None
+
+
+def test_imported_entries_come_back_newest_first(conn):
+    db.import_csv(FIXTURE, db=conn)
+
+    entries = db.list_entries(db=conn)
+    assert [entry["when"] for entry in entries] == [
+        "2026-11-27T08:05:00",
+        "2026-11-26T18:30:00",
+        "2026-11-25T12:15:00",
+        "2026-11-25T08:30:00",
+    ]
+
+
+def test_import_csv_requires_the_exact_header(tmp_path, conn):
+    bad = tmp_path / "diary.csv"
+    bad.write_text("when,title,kcal,source\n2026-11-25T08:30:00,Oats,420\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        db.import_csv(bad, db=conn)
 
 
 def test_the_delete_button_has_an_explicit_accessible_name():
