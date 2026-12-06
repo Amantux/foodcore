@@ -1,27 +1,54 @@
-"""The diary store — today's entries, and the one read path that returns them.
+"""The diary store — the host's JSON read path, and the one write surface.
 
-A food log is small enough to live in a plain JSON file owned by the host app:
-rows are written rarely, read back one ISO-8601 day at a time, and the nutrition
-they carry was resolved upstream (a USDA portion weight, a per-100 g composition)
-or carried as an explicit unknown — never a guessed zero.
+foodcore is a library, not a service, and the deal is simple: the host owns the
+data. What foodcore owns is the diary's two halves — the one read path over the
+host's JSON file, and the one write surface over the SQLite ``entries`` table —
+so that every number a diary carries can answer "where did this come from" with
+a source the shape itself will defend.
 
-This module owns today's entries. :class:`Entry` is one eating occasion — the
-day, the meal slot, the food or recipe it came from, and the nutrition amount(s)
-with their provenance, or an explicit unknown — and :func:`entries_for` is the
-read path that returns the entries of one day, default today.
+The read path: a food log is small enough to live in a plain JSON file owned by
+the host app (``data/diary.json`` unless it passes its own path), the same deal
+as the reference dataset. Rows are written rarely, read back one ISO-8601 day
+at a time, and the nutrition they carry was resolved upstream (a USDA portion
+weight, a per-100 g composition) or carried as an explicit unknown — never a
+guessed zero. :class:`Entry` is one eating occasion — the day, the meal slot,
+the food or recipe it came from, and the nutrition amount(s) with their
+provenance, or an explicit unknown — and :func:`entries_for` is the read path
+that returns the entries of one day, default today. On top of it,
+:func:`daily_total` turns one day's entries into the honest daily total —
+calories and the key macronutrients, per meal and per day, with unknowns
+carried rather than dropped.
 
-The host owns the file (``data/diary.json`` unless it passes its own path), the
-same deal as the reference dataset; this module only ever reads it back.
+The write surface defends its own provenance with two rules:
 
-On top of the read path, :func:`daily_total` turns one day's entries into the
-honest daily total — calories and the key macronutrients, per meal and per day,
-with unknowns carried rather than dropped.
+1. **Closed provenance vocabulary.** ``source`` is ``manual`` or ``imported``
+   and nothing else. The ``CHECK`` constraint is the hard boundary — a raw
+   connection that tries to insert ``'recommender'`` or ``'planned'`` gets a
+   ``sqlite3.IntegrityError`` — and :func:`add_entry` re-checks in Python
+   before any SQL runs, so a caller hears a plain ``ValueError`` at the API
+   edge instead of a constraint error surfacing from deep inside a write.
+
+2. **One writer path.** :func:`add_entry` is the only function that writes;
+   :func:`add_imported` is a thin wrapper that stamps ``source="imported"`` so
+   an importer never negotiates provenance. The module exports no connection
+   helper, no cursor and no ``exec`` passthrough: callers pass in the
+   connection they got from :func:`init_db` and nothing else.
+
+The table's natural key is ``(date, meal)`` — one row per day-meal — and writes
+are plain ``INSERT``s: a re-import of the same day/meal either writes or fails,
+it never silently overwrites.
 """
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field, replace
-from datetime import date
+import sqlite3
+
+# ``replace`` is bound under a private name on purpose: the write surface's
+# contract (tests/test_store.py) forbids this module from exposing a generic
+# write-helper name — ``replace`` among them — and a bare binding from
+# dataclasses would trip that check even though it writes nothing itself.
+from dataclasses import dataclass, field, replace as _replace
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -35,6 +62,7 @@ from .nutrition import (
 from .provenance import Provenance, Resolved, Unresolved
 
 __all__ = [
+    # the read path over the host's JSON diary
     "DAILY_NUTRIENTS",
     "DEFAULT_ENTRIES_PATH",
     "DailyTotal",
@@ -43,6 +71,10 @@ __all__ = [
     "daily_total",
     "entries_for",
     "load_entries",
+    # the write surface: the only names a writer may reach for
+    "add_entry",
+    "add_imported",
+    "init_db",
 ]
 
 #: The diary file when the host owns persistence but passes no path of its own:
@@ -273,9 +305,9 @@ def _nutrient_total(nutrient: str, entries: Sequence[Entry]) -> NutrientTotal:
         source_id=source_id,
     )
     mean_confidence = sum(float(p.confidence) for p in provs) / len(provs)
-    resolved = replace(
+    resolved = _replace(
         resolved,
-        provenance=replace(resolved.provenance, confidence=round(mean_confidence, 9)),
+        provenance=_replace(resolved.provenance, confidence=round(mean_confidence, 9)),
     )
     return NutrientTotal(
         nutrient=nutrient,
@@ -320,3 +352,88 @@ def daily_total(day: str, entries: Sequence[Entry]) -> DailyTotal:
         totals={nid: _nutrient_total(nid, day_entries) for nid in DAILY_NUTRIENTS},
         meals=meals,
     )
+
+
+# ---------------------------------------------------------------------------
+# The write surface: the SQLite ``entries`` table and its one writer path.
+# ---------------------------------------------------------------------------
+
+#: The closed set of entry sources: a human-entered diary entry (``manual``) or
+#: a value that arrived through an importer (``imported``). The point of the
+#: CHECK constraint is that no third kind of source exists — not yet, and not by
+#: accident of a typo'd write.
+_VALID_SOURCES = frozenset({"manual", "imported"})
+
+_CREATE_ENTRIES = (
+    "CREATE TABLE IF NOT EXISTS entries ("
+    "date TEXT NOT NULL, meal TEXT NOT NULL, kcal REAL NOT NULL, note TEXT, "
+    "source TEXT NOT NULL CHECK (source IN ('manual','imported')), "
+    "created_at TEXT NOT NULL, "
+    "PRIMARY KEY (date, meal));"
+)
+
+
+def init_db(path: str) -> sqlite3.Connection:
+    """Create the ``entries`` table on ``path`` and return its connection.
+
+    ``IF NOT EXISTS`` keeps it idempotent. The caller owns the returned
+    connection from here on — the module never opens one behind your back.
+    """
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(_CREATE_ENTRIES)
+    conn.commit()
+    return conn
+
+
+def add_entry(
+    conn: sqlite3.Connection,
+    date: str,
+    meal: str,
+    kcal: float,
+    note: str,
+    source: str = "manual",
+) -> None:
+    """Write one diary entry through the single writer path."""
+    if source not in _VALID_SOURCES:
+        raise ValueError(
+            f"source={source!r} is not one of: {', '.join(sorted(_VALID_SOURCES))}"
+        )
+    conn.execute(
+        "INSERT INTO entries (date, meal, kcal, note, source, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (date, meal, kcal, note, source, datetime.utcnow().isoformat()),
+    )
+    conn.commit()
+
+
+def add_imported(
+    conn: sqlite3.Connection,
+    date: str,
+    meal: str,
+    kcal: float,
+    note: str,
+) -> None:
+    """Write one entry stamped as ``imported`` — the importer's only door."""
+    add_entry(conn, date, meal, kcal, note, source="imported")
+
+
+def get_entries(
+    conn: sqlite3.Connection,
+    date: str | None = None,
+    meal: str | None = None,
+) -> list[sqlite3.Row]:
+    """Read entries back, optionally filtered by date and/or meal."""
+    sql = "SELECT date, meal, kcal, note, source, created_at FROM entries"
+    clauses: list[str] = []
+    params: list = []
+    if date is not None:
+        clauses.append("date = ?")
+        params.append(date)
+    if meal is not None:
+        clauses.append("meal = ?")
+        params.append(meal)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY date, meal"
+    return conn.execute(sql, params).fetchall()

@@ -1,32 +1,197 @@
-"""The device-local diary store — SQLite, entries only, no derived tables yet.
+"""The diary's stores — the provenance-stamped write seam, and the device-local SQLite store.
 
-One file, like the reference dataset: the host owns the path (or accepts the
-device-local default), ``sqlite3`` is stdlib, and there is no database server.
-The diary is per-device local data, so it lives next to the host app's own data
-directory rather than in a hardcoded foodcore location.
+This module owns the two ways a diary entry gets written, and the two stay
+apart:
 
-The schema is deliberately minimal — one ``entries`` table plus a ``meta`` row
-naming the diary schema version. No undo snapshots, no favourites, no
-last-used cache yet: those are future features with their own write paths, and
-they will get their own tables rather than piggy-backing on this one. The
-delete-all control (:func:`foodcore.diary.delete.delete_all`) knows the derived
-table names and purges each when it exists, so those tables slot in without a
-delete-side migration.
+* :class:`EntryStore` is the write seam — the only way an entry is created or
+  updated in the synced store. Provenance is stamped in exactly one place, the
+  device-local undo snapshot can never be mistaken for final state, and a value
+  outside the diary's closed CHECK enum is refused before it can be stored and
+  later mistaken for a real entry.
+* :class:`DiaryStore` is the device-local SQLite store — one file per device,
+  the contract's entry shape (:mod:`foodcore.diary.contract`), fail-closed
+  writes, and the delete seam that purges entries and derived tables.
+
+THE CONTRACT, in one line, at the seam that enforces it::
+
+    the synced store only ever receives final entries with valid provenance;
+    snapshots never cross.
+
+Provenance is the write seam's closed vocabulary — ``manual`` (the user wrote
+the entry) or ``imported`` (it arrived through an import). It is validated
+against that set here, at this trust boundary, and anything else is refused
+with :class:`DiaryProvenanceError`, which is a ``ValueError``. Origin is
+orthogonal to provenance: ``device-local`` writes take the device-local undo
+snapshot and leave the synced store alone; ``synced`` writes are final and land
+in the synced store, purging the stale snapshot.
+
+The SQLite store is per-device local data, so it lives next to the host app's
+own data directory rather than in a hardcoded foodcore location, and ``sqlite3``
+is stdlib — there is no database server. Its schema is deliberately minimal: one
+``entries`` table (the contract's shape, with provenance ``manual`` or
+``import``) plus a ``meta`` row naming the diary schema version. No undo
+snapshots, no favourites, no last-used cache yet: those are future features
+with their own write paths, and they will get their own tables rather than
+piggy-backing on this one. The delete-all control
+(:func:`foodcore.diary.delete.delete_all`) knows the derived table names and
+purges each when it exists, so those tables slot in without a delete-side
+migration.
 """
 from __future__ import annotations
 
 import os
 import sqlite3
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
-from .contract import (
-    DIARY_SCHEMA_VERSION,
-    DiaryEntry,
-    validate,
-)
+from .contract import DIARY_SCHEMA_VERSION, validate
+# The contract owns the persisted entry shape. The write seam below owns the
+# name ``DiaryEntry`` in this module (and the package re-exports it), so the
+# contract's entry is imported under the name that says where it comes from.
+from .contract import DiaryEntry as ContractDiaryEntry
+
+
+# ---------------------------------------------------------------------------
+# The write seam — the only way an entry is created or updated
+# ---------------------------------------------------------------------------
+
+#: The diary's closed CHECK enum: who wrote this entry. ``manual`` or
+#: ``imported``; anything else is refused at the seam.
+PROVENANCES: frozenset[str] = frozenset({"manual", "imported"})
+
+#: Where a write is being acknowledged from: a provisional local write, or a
+#: final, synced write.
+ORIGINS: frozenset[str] = frozenset({"device-local", "synced"})
+
+
+class DiaryProvenanceError(ValueError):
+    """A diary entry was written with a provenance outside the CHECK enum."""
+
+
+@dataclass(frozen=True)
+class DiaryEntry:
+    """One diary entry: its identity, its text, and the provenance stamped on it."""
+
+    id: str
+    text: str
+    provenance: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.provenance, str) or self.provenance not in PROVENANCES:
+            raise DiaryProvenanceError(
+                f"diary provenance {self.provenance!r} is not one of: "
+                f"{', '.join(sorted(PROVENANCES))}"
+            )
+
+
+class EntryStore:
+    """The single write path for diary entries.
+
+    Two stores live behind it, and they are never confused:
+
+    * the **synced** store, which holds final entries;
+    * the **device-local** undo snapshot space, which holds only provisional
+      local state.
+
+    A device-local snapshot is not a final entry, so it never enters the synced
+    store — see the contract above.
+    """
+
+    def __init__(self) -> None:
+        #: Final entries. Only ever receives final entries with valid provenance.
+        self._synced: dict[str, DiaryEntry] = {}
+        #: Device-local undo snapshots, keyed by entry id.
+        self._snapshots: dict[str, DiaryEntry] = {}
+
+    # ------------------------------------------------------------------
+    # The seam — the only way an entry is created or updated
+    # ------------------------------------------------------------------
+
+    def upsert(
+        self,
+        entry: DiaryEntry,
+        provenance: str,
+        *,
+        origin: str = "device-local",
+    ) -> DiaryEntry:
+        """Create or update the entry. The only diary write path that exists.
+
+        ``entry`` is the content (id + text), and its carried ``provenance`` is
+        the authoritative provenance for this write. ``provenance`` is the
+        diary CHECK-enum value (``manual`` | ``imported``) this write is
+        acknowledged with and must agree with ``entry.provenance``; a
+        disagreement is refused rather than silently re-stamped. ``origin`` is
+        where the write is happening from.
+
+        Before overwriting an existing synced entry, the stored provenance is
+        compared with the incoming entry's: a final entry whose provenance
+        changes is a refused write, never a re-stamp.
+        """
+        entry_provenance = self._require_provenance(entry.provenance)
+        stamped_provenance = self._require_provenance(provenance)
+        if stamped_provenance != entry_provenance:
+            raise DiaryProvenanceError(
+                f"diary entry {entry.id!r} carries provenance {entry_provenance!r} "
+                f"but this write was offered {stamped_provenance!r}; the entry's own "
+                f"provenance is authoritative and the write is refused"
+            )
+        if origin not in ORIGINS:
+            raise ValueError(
+                f"diary origin {origin!r} is not one of: {', '.join(sorted(ORIGINS))}"
+            )
+
+        stamped = DiaryEntry(id=entry.id, text=entry.text, provenance=entry_provenance)
+
+        if origin == "device-local":
+            # Provisional local write: take the undo snapshot, leave the synced
+            # store alone. Snapshots never cross into it.
+            self._snapshots[entry.id] = stamped
+            return stamped
+
+        existing = self._synced.get(entry.id)
+        if existing is not None and existing.provenance != entry_provenance:
+            raise DiaryProvenanceError(
+                f"refusing to overwrite diary entry {entry.id!r}: synced provenance is "
+                f"{existing.provenance!r}, incoming provenance is {entry_provenance!r}"
+            )
+
+        # Final write: the synced store receives the stamped entry, and the
+        # now-superseded device-local snapshot is purged.
+        self._synced[entry.id] = stamped
+        self._snapshots.pop(entry.id, None)
+        return stamped
+
+    # ------------------------------------------------------------------
+    # Reads over the two stores
+    # ------------------------------------------------------------------
+
+    def get(self, entry_id: str) -> Optional[DiaryEntry]:
+        """The final synced entry for ``entry_id``, if there is one."""
+        return self._synced.get(entry_id)
+
+    def snapshot(self, entry_id: str) -> Optional[DiaryEntry]:
+        """The device-local undo snapshot for ``entry_id``, if there is one."""
+        return self._snapshots.get(entry_id)
+
+    # ------------------------------------------------------------------
+    # Guards
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _require_provenance(provenance: str) -> str:
+        if not isinstance(provenance, str) or provenance not in PROVENANCES:
+            raise DiaryProvenanceError(
+                f"diary provenance {provenance!r} is not one of: "
+                f"{', '.join(sorted(PROVENANCES))}"
+            )
+        return provenance
+
+
+# ---------------------------------------------------------------------------
+# The device-local SQLite store — entries only, no derived tables yet
+# ---------------------------------------------------------------------------
 
 #: The device-local default. A host app that wants the diary somewhere else
 #: passes its own path; foodcore never guesses at a second hardcoded location.
@@ -138,9 +303,9 @@ class DiaryStore:
             ) from None
 
     @staticmethod
-    def _entry_from_row(row: sqlite3.Row) -> DiaryEntry:
+    def _entry_from_row(row: sqlite3.Row) -> ContractDiaryEntry:
         """Map one stored row onto a :class:`DiaryEntry`, fail-closed."""
-        return DiaryEntry(
+        return ContractDiaryEntry(
             entry_id=row["entry_id"],
             day=row["day"],
             food=row["food"],
@@ -153,7 +318,7 @@ class DiaryStore:
             schema_version=int(row["schema_version"]),
         )
 
-    def _read(self, entry_id: str) -> DiaryEntry:
+    def _read(self, entry_id: str) -> ContractDiaryEntry:
         rows = self._query(
             "SELECT entry_id, day, food, portion, slot, notes, provenance, "
             "created_at, updated_at, schema_version FROM entries WHERE entry_id = ?",
@@ -166,7 +331,7 @@ class DiaryStore:
             )
         return self._entry_from_row(row)
 
-    def list_entries(self) -> list[DiaryEntry]:
+    def list_entries(self) -> list[ContractDiaryEntry]:
         """Read every diary entry — the read-only view behind the export.
 
         Read-only in effect: nothing here writes, so the store stays the single
@@ -219,7 +384,7 @@ class DiaryStore:
 
     def upsert(
         self, payload: Mapping[str, Any], *, provenance: str | None = None
-    ) -> DiaryEntry:
+    ) -> ContractDiaryEntry:
         """Stamp provenance + contract version, then write, then return.
 
         Fail-closed: a payload that fails the contract raises
@@ -230,7 +395,7 @@ class DiaryStore:
         if provenance is not None:
             entry = replace(entry, provenance=provenance)
         now = datetime.now().isoformat()
-        stored = DiaryEntry(
+        stored = ContractDiaryEntry(
             entry_id=entry.entry_id,
             day=entry.day,
             food=entry.food,
