@@ -152,7 +152,7 @@ def test_the_daily_total_computes_over_the_diary_read_path(tmp_path):
         ],
     )
 
-    total = daily_total("2026-12-03", entries_for(path=diary))
+    total = daily_total("2026-12-03", entries_for("2026-12-03", path=diary))
 
     assert total.entry_count == 2
     assert total.unresolved_count == 0
