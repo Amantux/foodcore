@@ -22,6 +22,11 @@ dev = ["pytest>=8.0", "ruff>=0.16"]
 
 [project.scripts]
 foodcore = "foodcore.cli:main"
+# The configured test command. pytest is the runner for this stack and is already
+# a dev dependency; this alias is the same command for an installed host, while a
+# source checkout keeps running `python -m pytest -q` straight from the tree
+# (see the Development section of the README).
+test = "pytest:main"
 
 [tool.setuptools]
 # The source directory is named `app/` for historical reasons but the package is
@@ -41,6 +46,7 @@ packages = [
     "foodcore.sources",
     "foodcore.data",
     "foodcore.rules",
+    "foodcore.diary",
 ]
 
 [tool.setuptools.package-data]
