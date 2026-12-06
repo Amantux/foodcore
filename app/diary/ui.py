@@ -60,7 +60,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping
 
-from .store import add_entry, record_use
+# The write surface lives one package up: ``foodcore.store`` owns the diary's
+# SQLite tables (the slot upsert and the last-used roll). ``.store`` — this
+# package's own store — is the provenance-stamped entry seam, a different layer.
+from ..store import add_entry, record_use
 
 #: How long the post-log toast stays on screen before it auto-expires, in seconds.
 TOAST_WINDOW_SECONDS = 10
