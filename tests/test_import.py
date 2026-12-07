@@ -11,6 +11,10 @@ from foodcore.store import add_entry, get_entries, init_db
 #: The only sources the diary store will ever write.
 VALID_SOURCES = ("manual", "imported")
 
+#: The user whose diary the fixtures import into — the entries table is keyed
+#: by user, and the CSV itself carries no user column.
+USER = "user-a"
+
 #: The diary CSV's header row, exactly — and deliberately no source column.
 CSV_HEADER = ("date", "meal", "kcal", "note")
 
@@ -42,9 +46,9 @@ def test_import_csv_writes_only_imported_rows_and_counts_them(tmp_path):
     )
     conn = init_db(str(tmp_path / "diary.sqlite"))
 
-    assert import_csv(conn, csv_path) == 2
+    assert import_csv(conn, csv_path, USER) == 2
 
-    rows = get_entries(conn)
+    rows = get_entries(conn, USER)
     assert len(rows) == 2
     assert [row["source"] for row in rows] == ["imported", "imported"]
     assert [row["kcal"] for row in rows] == [300.0, 500.0]
@@ -61,14 +65,14 @@ def test_importing_the_same_csv_twice_is_a_safe_noop(tmp_path):
     )
     conn = init_db(str(tmp_path / "diary.sqlite"))
 
-    assert import_csv(conn, csv_path) == 2
-    # The second run collides on the (date, meal) primary key and must not
-    # overwrite, duplicate or write anything but 'imported'.
-    assert import_csv(conn, csv_path) == 0
+    assert import_csv(conn, csv_path, USER) == 2
+    # The second run collides on the imported slot — (user, date, meal, empty
+    # entry) — and must not overwrite, duplicate or write anything but 'imported'.
+    assert import_csv(conn, csv_path, USER) == 0
 
-    rows = get_entries(conn)
+    rows = get_entries(conn, USER)
     assert len(rows) == 2
-    # Exactly one row per date/meal — the primary key held, nothing doubled up.
+    # Exactly one row per date/meal — the slot held, nothing doubled up.
     assert len({(row["date"], row["meal"]) for row in rows}) == 2
 
     sources = sources_in(conn)
@@ -89,9 +93,9 @@ def test_import_csv_skips_rows_with_blank_or_unparseable_fields(tmp_path):
     )
     conn = init_db(str(tmp_path / "diary.sqlite"))
 
-    assert import_csv(conn, csv_path) == 1
+    assert import_csv(conn, csv_path, USER) == 1
 
-    rows = get_entries(conn)
+    rows = get_entries(conn, USER)
     assert len(rows) == 1
     assert rows[0]["date"] == "2026-01-01"
     assert rows[0]["source"] == "imported"
@@ -101,10 +105,11 @@ def test_a_source_outside_the_vocabulary_is_refused_after_an_import(tmp_path):
     """The importer can only ever write 'imported'; the store refuses the rest."""
     csv_path = write_csv(tmp_path / "diary.csv", [("2026-01-01", "lunch", "300", "mom cooked")])
     conn = init_db(str(tmp_path / "diary.sqlite"))
-    assert import_csv(conn, csv_path) == 1
+    assert import_csv(conn, csv_path, USER) == 1
 
     with pytest.raises(ValueError):
-        add_entry(conn, "2026-01-02", "lunch", 300, "x", source="planned")
+        add_entry(conn, USER, "2026-01-02", "lunch", "rice", 300, "x",
+                  source="planned")
 
 
 def test_importer_exposes_only_import_csv():
