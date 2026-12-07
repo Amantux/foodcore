@@ -1,53 +1,60 @@
-"""The diary store — the host's JSON read path, and the one write surface.
+"""The diary store — the day's entries, the read path that returns them, and
+the single write surface that admits them.
 
 foodcore is a library, not a service, and the deal is simple: the host owns the
-data. What foodcore owns is the diary's two halves — the one read path over the
-host's JSON file, and the one write surface over the SQLite ``entries`` table —
-so that every number a diary carries can answer "where did this come from" with
-a source the shape itself will defend.
+data files. This module is the diary's data layer, and it has two surfaces.
 
-The read path: a food log is small enough to live in a plain JSON file owned by
-the host app (``data/diary.json`` unless it passes its own path), the same deal
-as the reference dataset. Rows are written rarely, read back one ISO-8601 day
-at a time, and the nutrition they carry was resolved upstream (a USDA portion
-weight, a per-100 g composition) or carried as an explicit unknown — never a
-guessed zero. :class:`Entry` is one eating occasion — the day, the meal slot,
-the food or recipe it came from, and the nutrition amount(s) with their
-provenance, or an explicit unknown — and :func:`entries_for` is the read path
-that returns the entries of one day, default today. On top of it,
-:func:`daily_total` turns one day's entries into the honest daily total —
-calories and the key macronutrients, per meal and per day, with unknowns
-carried rather than dropped.
+The read path reads the host's JSON diary file. A food log is small enough to
+live in a plain JSON file owned by the host app: rows are written rarely, read
+back one ISO-8601 day at a time, and the nutrition they carry was resolved
+upstream (a USDA portion weight, a per-100 g composition) or carried as an
+explicit unknown — never a guessed zero. :class:`Entry` is one eating occasion —
+the day, the meal slot, the food or recipe it came from, and the nutrition
+amount(s) with their provenance, or an explicit unknown — and :func:`entries_for`
+is the read path that returns the entries of one day, default today. The host
+owns the file (``data/diary.json`` unless it passes its own path), the same deal
+as the reference dataset; this half only ever reads it back. On top of the read
+path, :func:`daily_total` turns one day's entries into the honest daily total —
+calories and the key macronutrients, per meal and per day, with unknowns carried
+rather than dropped.
 
-The write surface defends its own provenance with two rules:
+The write surface is the one place an entry may be written, so that every row in
+the diary's table can later answer "where did this number come from" with a
+source the schema itself will defend. Two rules make that real:
 
 1. **Closed provenance vocabulary.** ``source`` is ``manual`` or ``imported``
    and nothing else. The ``CHECK`` constraint is the hard boundary — a raw
    connection that tries to insert ``'recommender'`` or ``'planned'`` gets a
-   ``sqlite3.IntegrityError`` — and :func:`add_entry` re-checks in Python
-   before any SQL runs, so a caller hears a plain ``ValueError`` at the API
-   edge instead of a constraint error surfacing from deep inside a write.
+   ``sqlite3.IntegrityError`` — and :func:`add_entry` re-checks in Python before
+   any SQL runs, so a caller hears a plain ``ValueError`` at the API edge instead
+   of a constraint error surfacing from deep inside a write.
 
 2. **One writer path.** :func:`add_entry` is the only function that writes;
-   :func:`add_imported` is a thin wrapper that stamps ``source="imported"`` so
-   an importer never negotiates provenance. The module exports no connection
-   helper, no cursor and no ``exec`` passthrough: callers pass in the
-   connection they got from :func:`init_db` and nothing else.
+   :func:`add_imported` is a thin wrapper that stamps ``source="imported"`` so an
+   importer never negotiates provenance. The module exports no connection helper,
+   no cursor and no ``exec`` passthrough: callers pass in the connection they got
+   from :func:`init_db` and nothing else.
 
-The table's natural key is ``(date, meal)`` — one row per day-meal — and writes
-are plain ``INSERT``s: a re-import of the same day/meal either writes or fails,
-it never silently overwrites.
+The table's natural key is the log slot — ``(user_id, date, meal, entry)`` — and
+writes are upserts: the first write to a slot creates its row and a later write
+to the same slot replaces it, so re-logging a meal replaces the prior row instead
+of duplicating it. A different meal-time or a different entry is a different
+slot, and therefore its own row.
+
+Alongside it the diary keeps a per-user ``last_used`` roll — the last-used
+tracking that answers "what did this user most recently log?" — written and read
+through this module too, so the diary keeps a single data layer.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
-
-# ``replace`` is bound under a private name on purpose: the write surface's
-# contract (tests/test_store.py) forbids this module from exposing a generic
-# write-helper name — ``replace`` among them — and a bare binding from
-# dataclasses would trip that check even though it writes nothing itself.
-from dataclasses import dataclass, field, replace as _replace
+from dataclasses import dataclass, field
+# The read path needs the dataclasses ``replace`` helper, but the write surface
+# below forbids this module from exposing a generic ``replace`` name (it is one
+# of the write-helper names tests/test_store.py refuses to see on foodcore.store),
+# so it rides in under a private alias.
+from dataclasses import replace as _replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -62,20 +69,22 @@ from .nutrition import (
 from .provenance import Provenance, Resolved, Unresolved
 
 __all__ = [
-    # the read path over the host's JSON diary
     "DAILY_NUTRIENTS",
     "DEFAULT_ENTRIES_PATH",
     "DailyTotal",
     "Entry",
     "MealTotal",
-    "daily_total",
-    "entries_for",
-    "load_entries",
-    # the write surface: the only names a writer may reach for
     "add_entry",
     "add_imported",
+    "daily_total",
+    "entries_for",
+    "get_top_used",
     "init_db",
+    "load_entries",
+    "record_use",
 ]
+
+# --- the read path: one ISO-8601 day of entries, and the honest daily total ---
 
 #: The diary file when the host owns persistence but passes no path of its own:
 #: the checkout's ``data/`` directory, next to the reference dataset file.
@@ -354,9 +363,7 @@ def daily_total(day: str, entries: Sequence[Entry]) -> DailyTotal:
     )
 
 
-# ---------------------------------------------------------------------------
-# The write surface: the SQLite ``entries`` table and its one writer path.
-# ---------------------------------------------------------------------------
+# --- the write surface: the diary's SQLite tables and their one writer path ---
 
 #: The closed set of entry sources: a human-entered diary entry (``manual``) or
 #: a value that arrived through an importer (``imported``). The point of the
@@ -366,74 +373,162 @@ _VALID_SOURCES = frozenset({"manual", "imported"})
 
 _CREATE_ENTRIES = (
     "CREATE TABLE IF NOT EXISTS entries ("
-    "date TEXT NOT NULL, meal TEXT NOT NULL, kcal REAL NOT NULL, note TEXT, "
+    "user_id TEXT NOT NULL, "
+    "date TEXT NOT NULL, "
+    "meal TEXT NOT NULL, "
+    "entry TEXT NOT NULL, "
+    "kcal REAL NOT NULL, "
+    "note TEXT, "
     "source TEXT NOT NULL CHECK (source IN ('manual','imported')), "
     "created_at TEXT NOT NULL, "
-    "PRIMARY KEY (date, meal));"
+    "PRIMARY KEY (user_id, date, meal, entry));"
+)
+
+_CREATE_LAST_USED = (
+    "CREATE TABLE IF NOT EXISTS last_used ("
+    "user_id TEXT NOT NULL, entry TEXT NOT NULL, meal TEXT NOT NULL, "
+    "kcal REAL NOT NULL, last_used_at TEXT NOT NULL, use_count INTEGER NOT NULL, "
+    "PRIMARY KEY (user_id, entry, meal));"
 )
 
 
 def init_db(path: str) -> sqlite3.Connection:
-    """Create the ``entries`` table on ``path`` and return its connection.
+    """Create the diary's tables on ``path`` and return its connection.
 
-    ``IF NOT EXISTS`` keeps it idempotent. The caller owns the returned
-    connection from here on — the module never opens one behind your back.
+    ``IF NOT EXISTS`` keeps each of them idempotent. The caller owns the
+    returned connection from here on — the module never opens one behind your
+    back.
     """
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute(_CREATE_ENTRIES)
+    conn.execute(_CREATE_LAST_USED)
     conn.commit()
     return conn
 
 
 def add_entry(
     conn: sqlite3.Connection,
+    user_id: str,
     date: str,
     meal: str,
+    entry: str,
     kcal: float,
     note: str,
     source: str = "manual",
 ) -> None:
-    """Write one diary entry through the single writer path."""
+    """Write one diary entry through the single writer path.
+
+    The write **upserts** on the log slot — ``(user_id, date, meal, entry)``: the
+    first write to a slot creates its row and a later write to the same slot
+    replaces it. Re-logging a meal therefore replaces the prior row instead of
+    duplicating it, while a different meal-time or a different entry names a
+    different slot and gets its own row.
+    """
     if source not in _VALID_SOURCES:
         raise ValueError(
             f"source={source!r} is not one of: {', '.join(sorted(_VALID_SOURCES))}"
         )
     conn.execute(
-        "INSERT INTO entries (date, meal, kcal, note, source, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (date, meal, kcal, note, source, datetime.utcnow().isoformat()),
+        "INSERT INTO entries "
+        "(user_id, date, meal, entry, kcal, note, source, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (user_id, date, meal, entry) DO UPDATE SET "
+        "kcal = excluded.kcal, note = excluded.note, "
+        "source = excluded.source, created_at = excluded.created_at",
+        (
+            user_id,
+            date,
+            meal,
+            entry,
+            kcal,
+            note,
+            source,
+            datetime.utcnow().isoformat(),
+        ),
     )
     conn.commit()
 
 
 def add_imported(
     conn: sqlite3.Connection,
+    user_id: str,
     date: str,
     meal: str,
+    entry: str,
     kcal: float,
     note: str,
 ) -> None:
     """Write one entry stamped as ``imported`` — the importer's only door."""
-    add_entry(conn, date, meal, kcal, note, source="imported")
+    add_entry(conn, user_id, date, meal, entry, kcal, note, source="imported")
 
 
 def get_entries(
     conn: sqlite3.Connection,
+    user_id: str,
     date: str | None = None,
     meal: str | None = None,
 ) -> list[sqlite3.Row]:
-    """Read entries back, optionally filtered by date and/or meal."""
-    sql = "SELECT date, meal, kcal, note, source, created_at FROM entries"
-    clauses: list[str] = []
-    params: list = []
+    """Read one user's entries back, optionally filtered by date and/or meal."""
+    sql = (
+        "SELECT user_id, date, meal, entry, kcal, note, source, created_at "
+        "FROM entries"
+    )
+    clauses: list[str] = ["user_id = ?"]
+    params: list = [user_id]
     if date is not None:
         clauses.append("date = ?")
         params.append(date)
     if meal is not None:
         clauses.append("meal = ?")
         params.append(meal)
-    if clauses:
-        sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY date, meal"
+    sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY date, meal, entry"
     return conn.execute(sql, params).fetchall()
+
+
+def record_use(
+    conn: sqlite3.Connection,
+    user_id: str,
+    entry: str,
+    meal: str,
+    kcal: float,
+    at: str | None = None,
+) -> None:
+    """Record that ``user_id`` used ``entry`` — the per-user last-used write.
+
+    Each use bumps the entry's use count and stamps the moment of use, so the
+    diary can later rank what a user relied on. ``at`` is injectable for tests
+    and defaults to the wall clock.
+    """
+    moment = at if at is not None else datetime.utcnow().isoformat()
+    conn.execute(
+        "INSERT INTO last_used (user_id, entry, meal, kcal, last_used_at, use_count) "
+        "VALUES (?, ?, ?, ?, ?, 1) "
+        "ON CONFLICT (user_id, entry, meal) DO UPDATE SET "
+        "use_count = use_count + 1, last_used_at = excluded.last_used_at, "
+        "meal = excluded.meal, kcal = excluded.kcal",
+        (user_id, entry, meal, kcal, moment),
+    )
+    conn.commit()
+
+
+def get_top_used(
+    conn: sqlite3.Connection,
+    user_id: str,
+    limit: int = 5,
+) -> list[sqlite3.Row]:
+    """Return the entries ``user_id`` used most — best first, at most ``limit``.
+
+    The ranking is most-recently-used first, with the use count and then the
+    entry name breaking the remaining ties, so the top set comes back
+    deterministic. ``limit`` defaults to 5 — the "Log again" window — and yields
+    fewer rows when the user has used less than that.
+    """
+    return conn.execute(
+        "SELECT user_id, entry, meal, kcal, last_used_at, use_count "
+        "FROM last_used WHERE user_id = ? "
+        "ORDER BY last_used_at DESC, use_count DESC, entry "
+        "LIMIT ?",
+        (user_id, limit),
+    ).fetchall()
