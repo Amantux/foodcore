@@ -1,10 +1,12 @@
 """The diary: the transient toast / inline edit sheet, the provenance-stamped
-write seam, the SQLite store it rides on, and the full-delete flow.
+write seam, the SQLite household food log it rides on, the 'Log again' row and
+'Logged' confirmation, and the full-delete flow.
 
 The diary's user-facing behaviors are contracts, so the tests drive them: the
-post-log toast and its undo window, the inline edit sheet's save and delete, and
-the full-delete control's named trigger, confirmation dialog, outcome
-announcement and post-delete focus.
+post-log toast and its undo window, the inline edit sheet's save and delete,
+the 'Log again' row's one-tap re-log and 'Logged' confirmation, and the
+full-delete control's named trigger, confirmation dialog, outcome announcement
+and post-delete focus.
 
 They assert concrete behavior — the names the user hears, the copy they read, the
 order focus moves through — rather than restating module constants against
@@ -13,7 +15,7 @@ themselves.
 
 import os
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -24,6 +26,7 @@ from foodcore.diary import (
     DELETE_OUTCOME_FOCUS_TARGET,
     DELETE_OUTCOME_LIVE_REGION_ID,
     DELETE_OUTCOME_LIVE_REGION_ROLE,
+    LOG_AGAIN_LIMIT,
     SAVE_LABEL,
     TOAST_WINDOW_SECONDS,
     UNDO_LABEL,
@@ -33,17 +36,29 @@ from foodcore.diary import (
     DiaryProvenanceError,
     EditSheet,
     EntryStore,
+    LogAgainRow,
     LogEntry,
     LogToast,
     delete_handler_for,
+    log_again_write,
+    logged_after_write,
     next_focus,
     save_handler_for,
     undo_handler_for,
 )
 from foodcore.diary import db
+from foodcore.store import (
+    add_entry,
+    get_entries,
+    get_top_used,
+    init_db,
+    record_use,
+)
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sample.csv")
 
+USER = "user-a"
+TODAY = "2026-01-01"
 _NOW = datetime(2026, 1, 1, 12, 0, 0)
 
 
@@ -56,6 +71,18 @@ class _Undo:
     def __call__(self) -> bool:
         self.calls += 1
         return True
+
+
+def _row(*entries: tuple[str, str, float], today: str = TODAY) -> LogAgainRow:
+    """A row built from ``(entry, meal, kcal)`` triples — the task-1 ranking shape."""
+    top_used = [
+        {"entry": entry, "meal": meal, "kcal": kcal}
+        for (entry, meal, kcal) in entries
+    ]
+    return LogAgainRow.for_top_used(top_used, today=today)
+
+
+# --- the post-log toast: summary, undo, auto-expiry, recent-entry pointer ------
 
 
 def test_after_log_mints_a_transient_toast_with_the_logged_summary_and_undo():
@@ -188,6 +215,9 @@ def test_only_the_last_logged_entry_is_undoable():
     assert just_logged not in diary
     # An earlier entry, if any, is left exactly as it was written.
     assert diary[0].note == "mom cooked"
+
+
+# --- the inline edit sheet: draft, save, delete ---------------------------------
 
 
 def test_tapping_an_entry_opens_the_inline_edit_sheet_with_the_entry_as_draft():
@@ -706,6 +736,149 @@ def test_import_csv_requires_the_exact_header(tmp_path, conn):
     bad.write_text("when,title,kcal,source\n2026-11-25T08:30:00,Oats,420\n", encoding="utf-8")
     with pytest.raises(ValueError):
         db.import_csv(bad, db=conn)
+
+
+# --- the 'Log again' row: rendering, one-tap write, 'Logged' confirmation -------
+
+
+def test_the_log_again_limit_is_the_top_five_window() -> None:
+    assert LOG_AGAIN_LIMIT == 5
+
+
+def test_row_renders_the_top_used_entries_best_first() -> None:
+    row = _row(("oats", "breakfast", 300.0), ("toast", "breakfast", 180.0))
+
+    assert len(row.chips) == LOG_AGAIN_LIMIT
+    assert row.chip_at(0).entry == "oats"
+    assert row.chip_at(0).meal == "breakfast"
+    assert row.chip_at(0).kcal == 300.0
+    assert row.chip_at(1).entry == "toast"
+    assert row.chip_at(1).meal == "breakfast"
+    assert row.chip_at(1).kcal == 180.0
+    assert all(not chip.is_add for chip in row.chips if chip.entry is not None)
+
+
+def test_row_fills_remaining_slots_with_the_search_first_add_chip() -> None:
+    row = _row(("2 eggs + toast", "lunch", 300.0))
+
+    assert len(row.chips) == LOG_AGAIN_LIMIT
+    assert not row.chip_at(0).is_add
+    assert [chip.is_add for chip in row.chips[1:]] == [True] * (LOG_AGAIN_LIMIT - 1)
+    assert len(row.add_chips) == LOG_AGAIN_LIMIT - 1
+
+
+def test_row_never_offers_more_than_the_limit() -> None:
+    entries = [(f"entry-{index}", "meal", 100.0) for index in range(1, 9)]
+    top_used = [{"entry": e, "meal": m, "kcal": k} for (e, m, k) in entries]
+
+    row = LogAgainRow.for_top_used(top_used)
+
+    assert len(row.chips) == LOG_AGAIN_LIMIT
+    assert all(not chip.is_add for chip in row.chips)
+
+
+def test_row_defaults_to_todays_entry() -> None:
+    row = LogAgainRow.for_top_used([{"entry": "oats", "meal": "breakfast", "kcal": 300.0}])
+
+    assert row.today == date.today().isoformat()
+
+
+def test_one_tap_write_writes_todays_entry_through_the_upsert_path(tmp_path) -> None:
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    add_entry(conn, USER, TODAY, "lunch", "2 eggs + toast", 300, "mom cooked")
+    record_use(conn, USER, "2 eggs + toast", "lunch", 300, at="2026-01-01T12:00:00")
+
+    row = _row(("2 eggs + toast", "lunch", 450.0))
+    chip = row.chip_at(0)
+
+    assert not chip.is_add
+    assert log_again_write(conn, USER, row, chip) is True
+
+    rows = get_entries(conn, USER, date=TODAY, meal="lunch")
+    assert len(rows) == 1  # the re-log replaced the slot rather than duplicating
+    assert rows[0]["kcal"] == 450.0
+
+
+def test_one_tap_write_bumps_the_last_used_roll(tmp_path) -> None:
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, USER, "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+
+    row = _row(("oats", "breakfast", 300.0))
+
+    assert log_again_write(conn, USER, row, row.chip_at(0)) is True
+    top = get_top_used(conn, USER)
+    assert len(top) == 1
+    assert top[0]["use_count"] == 2
+
+
+def test_one_tap_write_on_an_add_slot_is_refused(tmp_path) -> None:
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    add_entry(conn, USER, TODAY, "lunch", "2 eggs + toast", 300, "mom cooked")
+
+    row = _row(("2 eggs + toast", "lunch", 300.0))
+    add_chip = row.chip_at(1)
+
+    assert add_chip.is_add
+    assert log_again_write(conn, USER, row, add_chip) is False
+    assert len(get_entries(conn, USER, date=TODAY)) == 1
+
+
+def test_the_logged_confirmation_appears_after_a_one_tap_write(tmp_path) -> None:
+    """After the tap's write lands, the home shows the 'Logged' confirmation."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    row = _row(("2 eggs + toast", "lunch", 450.0))
+    undo = _Undo()
+
+    toast = logged_after_write(conn, USER, row, row.chip_at(0), undo=undo, now=_NOW)
+
+    assert toast is not None
+    assert toast.summary == "Logged: 2 eggs + toast"
+    assert toast.undo is undo
+    assert not toast.is_expired(_NOW)
+    assert toast.confirm(_NOW) is True
+    assert undo.calls == 1
+
+
+def test_the_one_tap_write_covers_the_slot_so_the_confirmation_fires(tmp_path) -> None:
+    """The upsert covers today's slot; the confirmation names that slot."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    row = _row(("2 eggs + toast", "lunch", 450.0))
+
+    assert log_again_write(conn, USER, row, row.chip_at(0)) is True
+    rows = get_entries(conn, USER, date=TODAY, meal="lunch")
+    assert len(rows) == 1
+    assert rows[0]["entry"] == "2 eggs + toast"
+    assert rows[0]["kcal"] == 450.0
+
+    toast = logged_after_write(conn, USER, row, row.chip_at(0), now=_NOW)
+    assert isinstance(toast, LogToast)
+    assert toast is not None
+    assert toast.summary == "Logged: 2 eggs + toast"
+
+
+def test_the_logged_confirmation_is_scoped_to_the_day_the_write_landed_on(tmp_path) -> None:
+    """The 'Logged' confirmation is for the day the one-tap write landed on."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    row = _row(("2 eggs + toast", "lunch", 450.0), today="2026-01-02")
+
+    toast = logged_after_write(conn, USER, row, row.chip_at(0), now=_NOW)
+
+    assert toast is not None
+    assert get_entries(conn, USER, date="2026-01-02", meal="lunch")
+    assert get_entries(conn, USER, date=TODAY, meal="lunch") == []
+
+
+def test_the_logged_confirmation_is_none_for_the_search_first_add_slot(tmp_path) -> None:
+    """An add slot never writes, so it never gets a 'Logged' confirmation."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    add_entry(conn, USER, TODAY, "lunch", "2 eggs + toast", 300, "mom cooked")
+
+    row = _row(("2 eggs + toast", "lunch", 300.0))
+    add_chip = row.chip_at(1)
+
+    assert add_chip.is_add
+    assert logged_after_write(conn, USER, row, add_chip, now=_NOW) is None
+    assert len(get_entries(conn, USER, date=TODAY)) == 1
 
 
 def test_the_delete_button_has_an_explicit_accessible_name():

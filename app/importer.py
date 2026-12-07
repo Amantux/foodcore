@@ -12,6 +12,12 @@ and no connection of its own (the caller passes in the connection it got from
 :func:`foodcore.store.init_db`). Whatever a CSV row claims, this path can only
 ever write ``imported`` — there is no way to steer it toward ``manual``,
 ``generated`` or ``planned``, and the store is the single place that could.
+
+The CSV carries no user and names no food, so the host supplies the
+``user_id`` whose diary is being imported, and every row lands on the slot
+ ``(user_id, date, meal, "")``: the empty entry is the CSV's own silence about
+the food's name, and it keeps exactly one imported row per day-meal, as the
+flat CSV describes one.
 """
 from __future__ import annotations
 
@@ -22,8 +28,12 @@ from . import store
 
 __all__ = ("import_csv",)
 
+#: The entry name an imported row carries: the CSV names no food, so the slot
+#: key falls back to the empty entry — one imported row per (user, day, meal).
+_IMPORTED_ENTRY = ""
 
-def import_csv(conn: sqlite3.Connection, path: str) -> int:
+
+def import_csv(conn: sqlite3.Connection, path: str, user_id: str) -> int:
     """Import the diary CSV at ``path`` through the store's single writer.
 
     The CSV's header row is ``date,meal,kcal,note`` and nothing more — there is
@@ -31,14 +41,17 @@ def import_csv(conn: sqlite3.Connection, path: str) -> int:
     ``source="imported"``.
 
     Returns the number of rows written. A data row with a blank required field
-    or an unparseable ``kcal`` is skipped, not counted. A row whose
-    ``(date, meal)`` primary key is already present is treated as already
-    imported — the collision is absorbed as a no-op rather than an overwrite,
-    so re-importing the same file is safe and idempotent.
+    or an unparseable ``kcal`` is skipped, not counted. A row whose slot is
+    already present is treated as already imported — the collision is absorbed
+    as a no-op rather than an overwrite, so re-importing the same file is safe
+    and idempotent. The store's write is an upsert, so the importer checks the
+    slot through the store's read path before writing: a row that is already
+    there, and its provenance, stand.
 
     :param conn: the connection from :func:`foodcore.store.init_db`; the caller
         owns it from here on.
     :param path: filesystem path to the diary CSV.
+    :param user_id: the user whose diary the CSV is imported into.
     :return: how many rows this call actually wrote to the table.
     """
     written = 0
@@ -61,12 +74,14 @@ def import_csv(conn: sqlite3.Connection, path: str) -> int:
             except ValueError:
                 # An unparseable kcal means the row is not importable.
                 continue
-            try:
-                store.add_entry(conn, date, meal, kcal, note, source="imported")
-            except sqlite3.IntegrityError:
-                # PRIMARY KEY (date, meal) already holds this day/meal: it was
-                # already imported, so treat the collision as a no-op. Never
-                # overwrite — the existing row, and its provenance, stand.
+            # The slot stands already when an entry-less row sits on this
+            # day/meal: absorbed as a no-op, never overwritten.
+            standing = store.get_entries(conn, user_id, date=date, meal=meal)
+            if any(standing_row["entry"] == _IMPORTED_ENTRY for standing_row in standing):
                 continue
+            store.add_entry(
+                conn, user_id, date, meal, _IMPORTED_ENTRY, kcal, note,
+                source="imported",
+            )
             written += 1
     return written
