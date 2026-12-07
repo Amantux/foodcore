@@ -51,11 +51,18 @@ from .store import (
     EntryStore,
 )
 from .ui import (
+    DELETE_CANCEL_VARIANT,
+    DELETE_CONFIRM_VARIANT,
     DELETE_LABEL,
+    DELETE_OUTCOME_FOCUS_TARGET,
+    DELETE_OUTCOME_LIVE_REGION_ID,
+    DELETE_OUTCOME_LIVE_REGION_ROLE,
     LOG_AGAIN_LIMIT,
     SAVE_LABEL,
     TOAST_WINDOW_SECONDS,
     UNDO_LABEL,
+    DeleteButton,
+    DeleteConfirmation,
     EditSheet,
     LogAgainChip,
     LogAgainRow,
@@ -64,6 +71,7 @@ from .ui import (
     delete_handler_for,
     log_again_write,
     logged_after_write,
+    next_focus,
     save_handler_for,
     undo_handler_for,
 )
@@ -92,13 +100,21 @@ __all__ = [
     "init_db",
     "list_entries",
     "update_entry",
-    # the toast / inline edit sheet / 'Log again' row: in-memory UI state over
-    # the write seam, and the one-tap re-log that writes through foodcore.store
+    # the toast / inline edit sheet / 'Log again' row / full delete: in-memory
+    # UI state over the write seam, the one-tap re-log that writes through
+    # foodcore.store, and the delete flow's named trigger, confirmation and outcome
+    "DELETE_CANCEL_VARIANT",
+    "DELETE_CONFIRM_VARIANT",
     "DELETE_LABEL",
+    "DELETE_OUTCOME_FOCUS_TARGET",
+    "DELETE_OUTCOME_LIVE_REGION_ID",
+    "DELETE_OUTCOME_LIVE_REGION_ROLE",
     "LOG_AGAIN_LIMIT",
     "SAVE_LABEL",
     "TOAST_WINDOW_SECONDS",
     "UNDO_LABEL",
+    "DeleteButton",
+    "DeleteConfirmation",
     "EditSheet",
     "LogAgainChip",
     "LogAgainRow",
@@ -107,6 +123,7 @@ __all__ = [
     "delete_handler_for",
     "log_again_write",
     "logged_after_write",
+    "next_focus",
     "save_handler_for",
     "undo_handler_for",
 ]
