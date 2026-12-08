@@ -33,6 +33,7 @@ def test_seeded_csv_import_then_per_day_kcal_totals(conn):
     }
 
 
+# Mutation-checked 2026-12-08: ledger row #11 (idea 7) -- cache the day totals instead of summing them on demand and this goes red.
 def test_add_edit_delete_cycle_totals_reflect_the_remaining_rows(conn):
     """One full add -> edit -> delete cycle, and the day totals follow the rows."""
     assert db.import_csv(FIXTURE, db=conn) == 4
