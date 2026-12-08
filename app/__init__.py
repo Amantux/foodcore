@@ -29,6 +29,10 @@ Public surface (everything else is private)::
         Dataset, load_dataset, build_dataset,        # reference data
         FoodRow, FoodRecord, Portion, FoodMatch,     # its record types
         rule_version, __version__,                   # versioning
+        verify_export_token, TokenStore,             # export tokens — the
+        full_delete, redact_secrets,                 # host-facing contract
+        ExportTokenError, MalformedTokenError,       # (README: "Export
+        OK, EXPIRED, INVALID, REVOKED,               # tokens")
     )
     from foodcore import convert, nutrition, allergens, dietary  # the engines
 
@@ -61,7 +65,24 @@ from .provenance import (
     Unresolved,
     VocabularyError,
 )
+from .redact import REDACTED, redact_secrets
 from .registry import SourceRecord
+from .store import (
+    FullDeleteReceipt,
+    TokenStore,
+    TokenStoreError,
+    full_delete,
+    token_fingerprint,
+    verify_export_token,
+)
+from .tokens import (
+    EXPIRED,
+    INVALID,
+    OK,
+    REVOKED,
+    ExportTokenError,
+    MalformedTokenError,
+)
 
 #: The package version. Bumped on release; ``rule_version`` derives the
 #: algorithm versions that end up in ``Provenance.version`` from it, so a host
@@ -152,4 +173,19 @@ __all__ = [
     "RULE_EPOCH",
     "DATASET_SCHEMA_VERSION",
     "rule_version",
+    # export tokens — the host-facing contract (README: "Export tokens")
+    "verify_export_token",
+    "TokenStore",
+    "TokenStoreError",
+    "full_delete",
+    "FullDeleteReceipt",
+    "token_fingerprint",
+    "ExportTokenError",
+    "MalformedTokenError",
+    "OK",
+    "EXPIRED",
+    "INVALID",
+    "REVOKED",
+    "redact_secrets",
+    "REDACTED",
 ]
