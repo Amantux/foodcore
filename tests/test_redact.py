@@ -33,7 +33,7 @@ from foodcore import rule_version
 from foodcore.provenance import Resolved
 from foodcore.redact import REDACTED, redact_secrets
 from foodcore.registry import SourceRecord
-from foodcore.store import (
+from foodcore.token_store import (
     REVOKED,
     TokenStore,
     TokenStoreError,

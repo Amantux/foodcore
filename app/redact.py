@@ -4,10 +4,10 @@ The export-token system handles two kinds of secret: the token string itself
 — a bearer credential, spendable by whoever holds it until it expires or is
 revoked — and the payload digest it is bound to. The layers that hold those
 values are built never to emit them: the errors in :mod:`foodcore.tokens` and
-:mod:`foodcore.store` are curated and never echo a token, digest, or nonce (a
+:mod:`foodcore.token_store` are curated and never echo a token, digest, or nonce (a
 credential in an exception message is a credential one log away from a file),
 and the delete receipt names revoked tokens by one-way fingerprint
-(:func:`foodcore.store.token_fingerprint`) rather than by token material.
+(:func:`foodcore.token_store.token_fingerprint`) rather than by token material.
 
 That discipline covers foodcore's own emissions. It does not cover what a
 host app writes around a call: a host that logs ``issued token <token> for
@@ -23,7 +23,7 @@ placeholder is a constant, chosen over a fingerprint of the secret because a
 constant puts no secret-derived material in the output at all — a fingerprint
 is still derived from the secret. Where a log or receipt needs to CORRELATE
 mentions of the same secret (the delete receipt does), the established form
-is the one-way :func:`foodcore.store.token_fingerprint`; where it does not,
+is the one-way :func:`foodcore.token_store.token_fingerprint`; where it does not,
 the constant is the answer.
 
 Apply it to any text that leaves the export path and might mention a token,

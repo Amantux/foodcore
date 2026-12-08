@@ -67,7 +67,7 @@ from .provenance import (
 )
 from .redact import REDACTED, redact_secrets
 from .registry import SourceRecord
-from .store import (
+from .token_store import (
     FullDeleteReceipt,
     TokenStore,
     TokenStoreError,

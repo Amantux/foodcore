@@ -1,487 +1,534 @@
-"""The export-token store — the stateful half of the export-token system.
+"""The diary store — the day's entries, the read path that returns them, and
+the single write surface that admits them.
 
-``tokens.py`` is a stateless verifier: it can say a token is genuine,
-unexpired, and bound to a payload, but it knows nothing about whether this
-token has already been spent. Single-use is *state*, and state lives here —
-in one SQLite file on the host's disk, under the same conventions as the
-dataset layer (host-owned path, stdlib ``sqlite3``, parameterized
-statements, curated errors), with one difference that matters:
+foodcore is a library, not a service, and the deal is simple: the host owns the
+data files. This module is the diary's data layer, and it has two surfaces.
 
-**Why its own file and not the reference dataset.** The dataset is read-only
-reference data: ``Dataset`` opens it ``mode=ro`` so a mistake cannot corrupt
-it, ``build-usda`` replaces it atomically by rename, and a file built for a
-different schema version is refused rather than mis-read. Token state has
-the opposite lifecycle on every axis — written on every issue and every
-verify, mutated in place (consumed / revoked / expired), and it must SURVIVE
-a dataset rebuild: a rebuild that discarded outstanding tokens would be a
-denial of service, and one that discarded *consumed* rows would silently
-reopen a replay window. Mutable host state and immutable reference data do
-not share a file; the token store is its own SQLite file and nothing else.
+The read path reads the host's JSON diary file. A food log is small enough to
+live in a plain JSON file owned by the host app: rows are written rarely, read
+back one ISO-8601 day at a time, and the nutrition they carry was resolved
+upstream (a USDA portion weight, a per-100 g composition) or carried as an
+explicit unknown — never a guessed zero. :class:`Entry` is one eating occasion —
+the day, the meal slot, the food or recipe it came from, and the nutrition
+amount(s) with their provenance, or an explicit unknown — and :func:`entries_for`
+is the read path that returns the entries of one day, default today. The host
+owns the file (``data/diary.json`` unless it passes its own path), the same deal
+as the reference dataset; this half only ever reads it back. On top of the read
+path, :func:`daily_total` turns one day's entries into the honest daily total —
+calories and the key macronutrients, per meal and per day, with unknowns carried
+rather than dropped.
 
-The state machine
------------------
-One row per issued token, keyed by its nonce — the token's own identity.
-The store never holds the token string itself, so a dump of this file
-without the host key reveals no usable credential:
+The write surface is the one place an entry may be written, so that every row in
+the diary's table can later answer "where did this number come from" with a
+source the schema itself will defend. Two rules make that real:
 
-    issued ──first successful verify──▶ consumed
-      │
-      ├──revoke() / full-delete────────▶ revoked
-      │
-      └──past expires_at + tolerance──▶ expired
+1. **Closed provenance vocabulary.** ``source`` is ``manual`` or ``imported``
+   and nothing else. The ``CHECK`` constraint is the hard boundary — a raw
+   connection that tries to insert ``'recommender'`` or ``'planned'`` gets a
+   ``sqlite3.IntegrityError`` — and :func:`add_entry` re-checks in Python before
+   any SQL runs, so a caller hears a plain ``ValueError`` at the API edge instead
+   of a constraint error surfacing from deep inside a write.
 
-``consumed``, ``revoked`` and ``expired`` are terminal. The flip is a
-guarded ``UPDATE … WHERE state = 'issued'``, which makes it atomic: two
-verifiers racing on one token produce exactly one ``ok`` and the rest
-``revoked`` — never two ``ok``. A second verify of a consumed token returns
-``revoked`` and never touches the row again (``consumed_at`` is stamped
-once), which is what makes retrying a verify safe.
+2. **One writer path.** :func:`add_entry` is the only function that writes;
+   :func:`add_imported` is a thin wrapper that stamps ``source="imported"`` so an
+   importer never negotiates provenance. The module exports no connection helper,
+   no cursor and no ``exec`` passthrough: callers pass in the connection they got
+   from :func:`init_db` and nothing else.
 
-The full-delete pass (``full_delete``) is the host-facing flip over
-this vocabulary: one atomic sweep marks every outstanding row
-revoked — the same transition ``revoke_outstanding`` counts — and
-returns a ``FullDeleteReceipt`` naming the killed tokens by one-way
-fingerprint, never by token material. A deleted host leaves no live
-export token behind, and the receipt is the host-visible proof of
-that fact.
+The table's natural key is the log slot — ``(user_id, date, meal, entry)`` — and
+writes are upserts: the first write to a slot creates its row and a later write
+to the same slot replaces it, so re-logging a meal replaces the prior row instead
+of duplicating it. A different meal-time or a different entry is a different
+slot, and therefore its own row.
 
-Ordering, inherited from ``tokens.py``: the MAC is checked *before* any
-state is read or written, so a forged token cannot consume a real row (a
-burn denial) and cannot learn from the store's verdict. A token the store
-never recorded is ``invalid``, never ``ok`` — the store honors only tokens
-it issued itself.
-
-Clock tolerance is applied in exactly one place — the expiry classification
-inside ``tokens.verify`` — and nowhere else here: ``issue`` records what it
-is given, ``revoke`` knows nothing of clocks, and the lazy
-issued → expired mark merely persists the classification it was handed.
+Alongside it the diary keeps a per-user ``last_used`` roll — the last-used
+tracking that answers "what did this user most recently log?" — written and read
+through this module too, so the diary keeps a single data layer.
 """
-
 from __future__ import annotations
 
-import hashlib
-import math
-import os
+import json
 import sqlite3
-import threading
-import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+# The read path needs the dataclasses ``replace`` helper, but the write surface
+# below forbids this module from exposing a generic ``replace`` name (it is one
+# of the write-helper names tests/test_store.py refuses to see on foodcore.store),
+# so it rides in under a private alias.
+from dataclasses import replace as _replace
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Mapping, Sequence
 
-from . import tokens
+from .nutrition import (
+    DEFAULT_MIN_COMPLETENESS,
+    METHOD_CALCULATED,
+    NUTRIENTS,
+    NutrientTotal,
+    _derive,
+)
+from .provenance import Provenance, Resolved, Unresolved
 
 __all__ = [
-    "ISSUED",
-    "CONSUMED",
-    "REVOKED",
-    "EXPIRED",
-    "FullDeleteReceipt",
-    "TokenStore",
-    "TokenStoreError",
-    "full_delete",
-    "token_fingerprint",
-    "verify_export_token",
+    "DAILY_NUTRIENTS",
+    "DEFAULT_ENTRIES_PATH",
+    "DailyTotal",
+    "Entry",
+    "MealTotal",
+    "add_entry",
+    "add_imported",
+    "daily_total",
+    "entries_for",
+    "get_top_used",
+    "init_db",
+    "load_entries",
+    "record_use",
 ]
 
-#: The stored-state vocabulary of the export-token system. These are the
-#: values of the ``state`` column — the lifecycle of a token *row* — and are
-#: deliberately distinct from ``tokens``' status vocabulary (what a verify
-#: *returns*): a consumed row maps to the status :data:`tokens.REVOKED`,
-#: never to a status of its own. The DDL below pins the same four words with
-#: a CHECK constraint; the two must never drift.
-ISSUED = "issued"
-CONSUMED = "consumed"
-REVOKED = "revoked"
-EXPIRED = "expired"
+# --- the read path: one ISO-8601 day of entries, and the honest daily total ---
 
-_CREATE_EXPORT_TOKENS = """
-CREATE TABLE IF NOT EXISTS export_tokens (
-    nonce          TEXT PRIMARY KEY,
-    payload_digest TEXT NOT NULL,
-    expires_at     INTEGER NOT NULL,
-    state          TEXT NOT NULL DEFAULT 'issued'
-                   CHECK (state IN ('issued', 'consumed', 'revoked', 'expired')),
-    created_at     REAL NOT NULL,
-    consumed_at    REAL
-);
-"""
-# The nonce is the row's identity — "id/nonce" in one column: it is what the
-# token itself carries, so no separate surrogate key is needed. consumed_at
-# stays NULL until the issued → consumed flip; it records the verify clock
-# of the one successful verification, and only that.
+#: The diary file when the host owns persistence but passes no path of its own:
+#: the checkout's ``data/`` directory, next to the reference dataset file.
+DEFAULT_ENTRIES_PATH = Path(__file__).resolve().parent.parent / "data" / "diary.json"
 
-
-class TokenStoreError(Exception):
-    """The store file is unusable, or a write was refused by the store.
-
-    Raised for store-layer failures — an unopenable or corrupt path, a reused
-    nonce, a non-finite clock — with a curated message that names the path
-    and the problem, never the driver's text. Argument errors about the token
-    itself (bad digest, expiry, nonce, key, clock) propagate from
-    :mod:`foodcore.tokens` as :class:`~foodcore.tokens.ExportTokenError` and
-    its subclasses, so one taxonomy covers the token and the other covers
-    the store.
-    """
-
-
-class TokenStore:
-    """The persistent, single-use export-token store for one host.
-
-    ``TokenStore(path)`` opens (creating if needed) the SQLite file at
-    ``path`` and ensures the ``export_tokens`` table exists; reopening an
-    existing store is a no-op that never wipes rows. Each thread gets its
-    own connection (the dataset layer's pattern, for the same reason: the
-    host app runs request threads), every statement autocommits, so state
-    written here is visible to the next process that opens the file — which
-    is the point: tokens outlive the process that issued them.
-    """
-
-    def __init__(self, path: str | os.PathLike) -> None:
-        self.path = os.fspath(path)
-        self._local = threading.local()
-        try:
-            self._connect().executescript(_CREATE_EXPORT_TOKENS)
-        except sqlite3.Error as exc:
-            raise TokenStoreError(
-                f"could not initialize the export-token store at {self.path!r}: "
-                f"{type(exc).__name__}."
-            ) from None
-
-    # -- plumbing ---------------------------------------------------------
-
-    def _connect(self) -> sqlite3.Connection:
-        """This thread's connection to the store file, opened on first use.
-
-        Autocommit (``isolation_level=None``) is deliberate: every mutation
-        is a single statement that commits immediately, so a reader in
-        another process never sees half a transition, and the cross-process
-        persistence tests are testing the real thing. The default 5-second
-        busy timeout covers contention between threads and processes.
-        """
-        conn = getattr(self._local, "conn", None)
-        if conn is not None:
-            return conn
-        try:
-            conn = sqlite3.connect(self.path, isolation_level=None)
-        except sqlite3.Error as exc:
-            raise TokenStoreError(
-                f"could not open the export-token store at {self.path!r}: "
-                f"{type(exc).__name__}."
-            ) from None
-        conn.row_factory = sqlite3.Row
-        self._local.conn = conn
-        return conn
-
-    def _execute(self, sql: str, params: tuple) -> sqlite3.Cursor:
-        """Run one statement, curating storage failures at the boundary."""
-        try:
-            return self._connect().execute(sql, params)
-        except sqlite3.Error as exc:
-            raise TokenStoreError(
-                f"the export-token store at {self.path!r} is unusable: "
-                f"{type(exc).__name__}."
-            ) from None
-
-    # -- the token lifecycle ------------------------------------------------
-
-    def issue(
-        self,
-        payload_digest: str,
-        expires_at: int,
-        nonce: str,
-        key: bytes,
-        *,
-        now: int | float | None = None,
-    ) -> str:
-        """Mint a token and record it :data:`ISSUED`; return the token string.
-
-        The record and the token are one operation on purpose: a token the
-        store never recorded would verify :data:`~foodcore.tokens.INVALID`
-        here forever, and a record without a token would be dead weight.
-        Validation of the token arguments is :func:`tokens.issue`'s — its
-        typed errors propagate unchanged; only store-layer failures (a
-        reused nonce, an unusable file, a non-finite clock) raise
-        :class:`TokenStoreError`. ``now`` stamps ``created_at`` and defaults
-        to the wall clock.
-        """
-        token = tokens.issue(payload_digest, expires_at, nonce, key)
-        stamp = time.time() if now is None else _require_now(now)
-        try:
-            self._connect().execute(
-                "INSERT INTO export_tokens"
-                " (nonce, payload_digest, expires_at, state, created_at, consumed_at)"
-                " VALUES (?, ?, ?, ?, ?, NULL)",
-                (nonce, payload_digest, expires_at, ISSUED, stamp),
-            )
-        except sqlite3.IntegrityError:
-            # The nonce is the row's identity, so a second issuance under a
-            # used nonce would REPLACE a live row — resurrecting a consumed
-            # token's identity with fresh contents. Refuse instead. Nonces
-            # are minted fresh per token (secrets.token_urlsafe) precisely
-            # so this cannot happen by accident; the nonce is never echoed.
-            raise TokenStoreError(
-                "a token has already been issued with this nonce — nonces are "
-                "single-use identities; mint a fresh one"
-            ) from None
-        except sqlite3.Error as exc:
-            raise TokenStoreError(
-                f"could not record the export token in the store at "
-                f"{self.path!r}: {type(exc).__name__}."
-            ) from None
-        return token
-
-    def verify(self, token: str, payload_digest: str, now: int | float, key: bytes) -> str:
-        """Verify a token AND spend it: ``ok`` at most once per token, ever.
-
-        The stateless checks run first, exactly as :func:`tokens.verify`
-        runs them — MAC, digest binding, expiry classification with the
-        bounded clock tolerance — so a forged token never reaches the state
-        machine and cannot burn a real row. Then the store decides
-        single-use:
-
-        * no row for the nonce → :data:`~foodcore.tokens.INVALID` — the
-          store honors only tokens it issued; a genuine but unrecorded
-          token fails closed rather than becoming a back door;
-        * the row disagrees with the token about the payload digest →
-          :data:`~foodcore.tokens.INVALID` — the MAC passed, so this is
-          corruption or tampering, not a caller error; the store refuses
-          rather than guesses;
-        * ``issued`` → flipped atomically to ``consumed`` (``consumed_at``
-          stamped with ``now``) and :data:`~foodcore.tokens.OK` returned.
-          The flip is guarded by ``WHERE state = 'issued'``, so verifiers
-          racing on one token produce exactly one ``ok``;
-        * ``consumed`` / ``revoked`` → :data:`~foodcore.tokens.REVOKED`,
-          never ``ok`` again, and the row is not touched a second time;
-        * ``expired`` → :data:`~foodcore.tokens.EXPIRED`.
-
-        Verifying an expired token also persists the classification (the
-        lazy ``issued`` → ``expired`` transition), so the store's state
-        converges to the truth without a sweeper. Malformed input raises
-        through from :mod:`foodcore.tokens` unchanged.
-        """
-        status = tokens.verify(token, payload_digest, now, key)
-        if status == tokens.INVALID:
-            # Forged or tampered: the state machine never sees it. Checking
-            # the MAC first is what stops a forged token from consuming (or
-            # learning about) a real row.
-            return tokens.INVALID
-        # From here the token is well-formed and MAC-clear, so its nonce is
-        # safe to use as a row key.
-        nonce = tokens.nonce_of(token)
-        if status == tokens.EXPIRED:
-            # Persist the classification lazily. Guarded: a consumed or
-            # revoked row is terminal and is never rewritten to 'expired'.
-            self._execute(
-                "UPDATE export_tokens SET state = ? WHERE nonce = ? AND state = ?",
-                (EXPIRED, nonce, ISSUED),
-            )
-            return tokens.EXPIRED
-        # status == tokens.OK: genuine and live; single-use is the store's
-        # call to make.
-        row = self._execute(
-            "SELECT state, payload_digest FROM export_tokens WHERE nonce = ?",
-            (nonce,),
-        ).fetchone()
-        if row is None:
-            return tokens.INVALID
-        if row["payload_digest"] != payload_digest:
-            return tokens.INVALID
-        if row["state"] == ISSUED:
-            cur = self._execute(
-                "UPDATE export_tokens SET state = ?, consumed_at = ? "
-                "WHERE nonce = ? AND state = ?",
-                (CONSUMED, now, nonce, ISSUED),
-            )
-            if cur.rowcount == 1:
-                return tokens.OK
-            # Lost the race: another verifier consumed, revoked, or expired
-            # this token between the read and the write. Verdict on the
-            # committed state instead.
-            row = self._execute(
-                "SELECT state FROM export_tokens WHERE nonce = ?",
-                (nonce,),
-            ).fetchone()
-        if row is None:
-            return tokens.INVALID
-        if row["state"] == EXPIRED:
-            return tokens.EXPIRED
-        # consumed or revoked — both dead, both map to REVOKED. ('issued'
-        # here is unreachable: the guarded UPDATE just found no row in that
-        # state, and autocommit means this re-read sees the committed
-        # truth. Fail closed to REVOKED regardless.)
-        return tokens.REVOKED
-
-    def state(self, nonce: str) -> str | None:
-        """The stored state for a nonce, or ``None`` if never issued here.
-
-        A read-only window onto the state machine, for tests, receipts, and
-        the full-delete path's accounting. It changes nothing.
-        """
-        _require_nonce(nonce)
-        row = self._execute(
-            "SELECT state FROM export_tokens WHERE nonce = ?",
-            (nonce,),
-        ).fetchone()
-        return row["state"] if row is not None else None
-
-    def revoke(self, nonce: str) -> bool:
-        """Mark one outstanding token :data:`REVOKED`; ``True`` if flipped.
-
-        Only ``issued`` rows can be revoked: consumed, revoked, and expired
-        rows are terminal, so a second call is a no-op ``False`` —
-        revocation is idempotent, like consumption. The host-side
-        "kill this token" flow and the full-delete path go through here.
-        """
-        _require_nonce(nonce)
-        cur = self._execute(
-            "UPDATE export_tokens SET state = ? WHERE nonce = ? AND state = ?",
-            (REVOKED, nonce, ISSUED),
-        )
-        return cur.rowcount == 1
-
-    def revoke_outstanding(self) -> int:
-        """Revoke every :data:`ISSUED` token; return how many rows flipped.
-
-        The count-only view of the full-delete flip: :func:`full_delete`
-        drives the same transition and additionally receipts it, so a
-        deleted host leaves no live export tokens behind. Consumed,
-        revoked, and expired rows are terminal and are never touched, so
-        a token that was already dead is never double-counted.
-        Deliberately clock-free: a token past its expiry but not yet
-        classified is still ``issued`` and is revoked here — revoking a
-        dead token is harmless, and this operation answers no clock.
-        """
-        return len(self._revoke_outstanding_nonces())
-
-    def _revoke_outstanding_nonces(self) -> tuple[str, ...]:
-        """Flip every :data:`ISSUED` row to :data:`REVOKED` atomically.
-
-        Returns the nonces of the flipped rows. The read of the
-        identities and the flip run inside one ``BEGIN IMMEDIATE`` write
-        transaction, so the nonces a receipt names and the rows the flip
-        touches can never disagree: a verifier racing on this store
-        cannot consume a token between the two statements. Plain SQL
-        with no version-dependent syntax — the transaction is the
-        mechanism, which is why this is not a single autocommitted
-        statement like the rest of this module.
-        """
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            nonces = tuple(
-                row[0]
-                for row in conn.execute(
-                    "SELECT nonce FROM export_tokens WHERE state = ?", (ISSUED,)
-                )
-            )
-            conn.execute(
-                "UPDATE export_tokens SET state = ? WHERE state = ?",
-                (REVOKED, ISSUED),
-            )
-            conn.execute("COMMIT")
-        except sqlite3.Error as exc:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise TokenStoreError(
-                f"the export-token store at {self.path!r} is unusable: "
-                f"{type(exc).__name__}."
-            ) from None
-        return nonces
-
-
-def _require_nonce(nonce: object) -> str:
-    if not isinstance(nonce, str) or not nonce:
-        # Never echoed: a nonce in an error message is a nonce in whatever
-        # log the message lands in.
-        raise TokenStoreError("nonce must be a non-empty string")
-    return nonce
-
-
-def _require_now(now: object) -> int | float:
-    if isinstance(now, bool) or not isinstance(now, (int, float)):
-        raise TokenStoreError("now must be an int or float of Unix seconds")
-    if isinstance(now, float) and not math.isfinite(now):
-        # NaN would poison created_at and, worse, pass silently into a
-        # consumed_at stamp — the store's bookkeeping fails closed or not
-        # at all.
-        raise TokenStoreError("now must be finite")
-    return now
+#: The nutrients a daily diary total reports: energy plus the key macronutrients.
+#: Anything else a host wants in the summary card is still available per nutrient
+#: through :data:`foodcore.nutrition.NUTRIENTS`; this is the reporting set.
+DAILY_NUTRIENTS: tuple[str, ...] = ("calories", "protein", "carbs", "fat")
 
 
 @dataclass(frozen=True)
-class FullDeleteReceipt:
-    """What a full delete did to the export-token store — host-visible.
+class Entry:
+    """One diary entry: the day, the meal slot, what was eaten, and how much it was worth.
 
-    ``revoked`` counts the outstanding (:data:`ISSUED`) tokens the delete
-    revoked; consumed, revoked, and expired rows were already dead and are
-    never counted. ``token_ids`` names each revoked token by a one-way
-    fingerprint of its nonce (see :func:`token_fingerprint`) — the store's
-    identity for the token — so a receipt can be logged or shown without
-    carrying token material. The raw token never appears here: the store
-    never held one, and the nonce the store never echoes stays out too.
+    Plain frozen dataclass, in the style of every other foodcore record. The
+    nutrition it carries is the ``Resolved | Unresolved`` outcome: ``amounts``
+    maps a nutrient id to the :class:`Resolved`` that value produced — each
+    carrying its own :class:`Provenance` — and an entry that cannot fully resolve
+    its nutrition carries an explicit :class:`Unresolved`` rather than dropping the
+    nutrient or substituting a zero for it. Whether that happened is the entry's
+    unresolved/unknown flag.
     """
 
-    revoked: int
-    token_ids: tuple[str, ...]
+    date: str
+    meal: str
+    food: str | None = None
+    amounts: Mapping[str, Resolved] = field(default_factory=dict)
+    unresolved: Unresolved | None = None
+
+    def __post_init__(self) -> None:
+        try:
+            date.fromisoformat(self.date)
+        except (TypeError, ValueError):
+            raise ValueError(f"entry date must be an ISO-8601 date, got {self.date!r}") from None
+        if not isinstance(self.meal, str) or not self.meal.strip():
+            raise ValueError(f"entry meal must be a non-empty label, got {self.meal!r}")
+        object.__setattr__(self, "amounts", dict(self.amounts))
+        for nutrient, amount in self.amounts.items():
+            if not isinstance(amount, Resolved):
+                raise TypeError(f"amounts[{nutrient!r}] must be a Resolved, got {amount!r}")
+
+    @property
+    def resolved(self) -> bool:
+        """Whether the entry's nutrition is fully known."""
+        return self.unresolved is None
+
+    @property
+    def unknown(self) -> bool:
+        """The unresolved/unknown flag: True when the entry's nutrition is not fully known."""
+        return self.unresolved is not None
+
+    def to_dict(self) -> dict[str, Any]:
+        """The JSON-safe shape of this entry, for the host to persist."""
+        return {
+            "date": self.date,
+            "meal": self.meal,
+            "food": self.food,
+            "amounts": {k: v.to_dict() for k, v in sorted(self.amounts.items())},
+            "unresolved": self.unresolved.to_dict() if self.unresolved is not None else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Entry":
+        """Build an entry from its JSON-safe :meth:`to_dict` shape."""
+        unresolved_data = data.get("unresolved") or {}
+        unresolved = (
+            Unresolved(reason=str(unresolved_data["reason"]), detail=str(unresolved_data["detail"]))
+            if unresolved_data
+            else None
+        )
+        amounts: dict[str, Resolved] = {}
+        for nutrient, value in (data.get("amounts") or {}).items():
+            provenance_data = value["provenance"]
+            amounts[nutrient] = Resolved(
+                value=float(value["value"]),
+                unit=str(value["unit"]),
+                provenance=Provenance(
+                    source=str(provenance_data["source"]),
+                    source_id=str(provenance_data.get("sourceId") or provenance_data.get("source_id") or ""),
+                    retrieved=str(provenance_data["retrieved"]),
+                    method=str(provenance_data["method"]),
+                    version=str(provenance_data["version"]),
+                    confidence=float(provenance_data["confidence"]),
+                    license=str(provenance_data["license"]),
+                ),
+            )
+        return cls(
+            date=str(data["date"]),
+            meal=str(data["meal"]),
+            food=data.get("food"),
+            amounts=amounts,
+            unresolved=unresolved,
+        )
 
 
-def token_fingerprint(nonce: str) -> str:
-    """The one-way identity of a token's nonce, for host-visible receipts.
+def load_entries(path: str | Path | None = None) -> list[Entry]:
+    """Read the diary file and return its entries in stored order.
 
-    SHA-256 over the nonce's UTF-8 bytes, first 16 hex characters. A host
-    that issued with a known nonce recomputes this to match a delete
-    receipt's entries; the fingerprint reveals nothing replayable, because
-    the nonce alone is not the token — the MAC is.
+    A diary file that does not exist yet is an empty diary rather than an error:
+    today's entries are none until something has been logged.
     """
-    return hashlib.sha256(nonce.encode("utf-8")).hexdigest()[:16]
+    target = Path(path) if path is not None else DEFAULT_ENTRIES_PATH
+    if not target.exists():
+        return []
+    data = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError(
+            f"the diary file {target} must hold a JSON list of entries, got {type(data).__name__}"
+        )
+    return [Entry.from_dict(item) for item in data]
 
 
-def full_delete(store: TokenStore) -> FullDeleteReceipt:
-    """The export-token pass of a host full delete: revoke, then receipt.
+def entries_for(day: str | None = None, *, path: str | Path | None = None) -> list[Entry]:
+    """Return the entries logged on ``day`` — the default is today.
 
-    Every outstanding (:data:`ISSUED`) export token is marked
-    :data:`REVOKED` in one atomic sweep, so a deleted host leaves no live
-    export token behind, and the returned :class:`FullDeleteReceipt` is
-    the host-visible proof of what the delete killed: the count, and the
-    tokens identified by fingerprint — never by raw token, never by
-    nonce. Consumed, revoked, and expired rows are already dead:
-    untouched, uncounted, never double-counted — a second delete counts
-    nothing, again.
+    The one read path the diary is built on: it hands back one day's entries in
+    the order they were stored, and carries unknowns through untouched rather
+    than filtering them out.
     """
-    nonces = store._revoke_outstanding_nonces()
-    return FullDeleteReceipt(
-        revoked=len(nonces),
-        token_ids=tuple(sorted(token_fingerprint(nonce) for nonce in nonces)),
+    target = day if day is not None else date.today().isoformat()
+    return [entry for entry in load_entries(path) if entry.date == target]
+
+
+@dataclass(frozen=True)
+class MealTotal:
+    """The honest nutrition breakdown for one meal slot of one day."""
+
+    meal: str
+    entry_count: int
+    unresolved_count: int
+    totals: Mapping[str, NutrientTotal]
+
+
+@dataclass(frozen=True)
+class DailyTotal:
+    """The honest daily total for one day, with its per-meal breakdown.
+
+    ``totals`` maps each nutrient in :data:`DAILY_NUTRIENTS` to that nutrient's
+    honest total for the day — a :class:`NutrientTotal` whose outcome is either a
+    ``Resolved`` carrying the derived provenance or an ``Unresolved`` saying why
+    the day could not be totalled. ``meals`` breaks the same numbers down per meal
+    slot. ``entry_count`` and ``unresolved_count`` are the day's diary counts.
+    """
+
+    date: str
+    entry_count: int
+    unresolved_count: int
+    totals: Mapping[str, NutrientTotal]
+    meals: Mapping[str, MealTotal]
+
+
+def _entry_label(entry: Entry) -> str:
+    """A short, human-readable contributor/missing label for one diary entry."""
+    return f"{entry.meal}:{entry.food}" if entry.food else entry.meal
+
+
+def _nutrient_total(nutrient: str, entries: Sequence[Entry]) -> NutrientTotal:
+    """The honest total of one nutrient over one group of diary entries.
+
+    The diary analogue of ``nutrition._total``: sum the contributing entries'
+    values, and refuse — with an ``Unresolved`` — rather than return a partial sum
+    while any entry is unknown, so an unknown is never silently dropped or summed
+    as a zero. The summed value's provenance is derived the way a recipe total's is:
+    ``internal`` as the source, a ``calc(...)`` composite of the contributors, the
+    weakest method capped at ``calculated``, and the mean contributor confidence.
+    """
+    unit = NUTRIENTS[nutrient].unit if nutrient in NUTRIENTS else "kcal"
+    if not entries:
+        return NutrientTotal(
+            nutrient=nutrient,
+            unit=unit,
+            outcome=Unresolved(
+                reason="no_entries",
+                detail=f"no diary entries were logged for that day, so {nutrient} has no value",
+            ),
+            completeness=0.0,
+            covered_grams=0.0,
+            weighable_grams=0.0,
+            contributors=(),
+            missing=(),
+        )
+
+    contributors: list[Resolved] = []
+    contributor_keys: list[Entry] = []
+    missing: list[Entry] = []
+    for entry in entries:
+        amount = None if entry.unknown else entry.amounts.get(nutrient)
+        if isinstance(amount, Resolved):
+            contributors.append(amount)
+            contributor_keys.append(entry)
+        else:
+            missing.append(entry)
+
+    # Diary entries carry no weighable mass of their own, so coverage is counted
+    # over eating occasions (the entries) rather than grams.
+    weighable_grams = float(len(entries))
+    covered_grams = float(len(contributors))
+    completeness = covered_grams / weighable_grams if weighable_grams > 0 else 0.0
+    partial_value = round(sum(c.value for c in contributors), 9) if contributors else None
+
+    if not contributors or completeness < DEFAULT_MIN_COMPLETENESS:
+        detail = (
+            f"{nutrient}: only {completeness * 100:.1f}% of the day's entries have a value "
+            f"(threshold {DEFAULT_MIN_COMPLETENESS * 100:.0f}%)"
+        )
+        return NutrientTotal(
+            nutrient=nutrient,
+            unit=unit,
+            outcome=Unresolved(reason="incomplete", detail=detail),
+            completeness=completeness,
+            covered_grams=covered_grams,
+            weighable_grams=weighable_grams,
+            contributors=tuple(_entry_label(e) for e in contributor_keys),
+            missing=tuple(_entry_label(e) for e in missing),
+            partial_value=partial_value,
+        )
+
+    provs = [c.provenance for c in contributors]
+    source_id = "calc(" + ",".join(sorted({f"{p.source}:{p.source_id}" for p in provs})) + ")"
+    resolved = _derive(
+        sum(c.value for c in contributors),
+        unit,
+        METHOD_CALCULATED,
+        provs,
+        source="internal",
+        source_id=source_id,
+    )
+    mean_confidence = sum(float(p.confidence) for p in provs) / len(provs)
+    resolved = _replace(
+        resolved,
+        provenance=_replace(resolved.provenance, confidence=round(mean_confidence, 9)),
+    )
+    return NutrientTotal(
+        nutrient=nutrient,
+        unit=unit,
+        outcome=resolved,
+        completeness=completeness,
+        covered_grams=covered_grams,
+        weighable_grams=weighable_grams,
+        contributors=tuple(_entry_label(e) for e in contributor_keys),
+        missing=tuple(_entry_label(e) for e in missing),
+        partial_value=partial_value,
     )
 
 
-def verify_export_token(
-    store: TokenStore,
-    token: str,
-    payload_digest: str,
-    now: int | float,
-    key: bytes,
-) -> str:
-    """The host-facing gate: verify an export token, and spend it.
+def daily_total(day: str, entries: Sequence[Entry]) -> DailyTotal:
+    """Sum one day's diary entries into the honest daily total.
 
-    This is the contract a host calls BEFORE trusting an export. The
-    return is one word of the status vocabulary: :data:`~foodcore.tokens.OK`
-    only when the MAC, the digest binding, the expiry window, and the
-    store's single-use state all check out; :data:`~foodcore.tokens.EXPIRED`,
-    :data:`~foodcore.tokens.INVALID`, or
-    :data:`~foodcore.tokens.REVOKED` for every honest refusal. A token
-    string that is not a token raises
-    :class:`~foodcore.tokens.MalformedTokenError`; arguments of the wrong
-    shape raise :class:`~foodcore.tokens.ExportTokenError`. There is no
-    input for which the gate opens silently — the matrix in
-    ``tests/test_export_contract.py`` pins that against wrong keys, wrong
-    digests, tampered segments, unrecorded tokens, replays, and garbage.
-
-    A thin public face over :meth:`TokenStore.verify`, so the contract
-    has one name in the package namespace while the stateful machine
-    stays in the layer that owns it. Replaying a token that already
-    verified returns :data:`~foodcore.tokens.REVOKED`, never a second
-    :data:`~foodcore.tokens.OK`.
+    Pure: the day's entries are the ones the diary read path returned for it
+    (see :func:`entries_for`); this function only aggregates them. Calories and the
+    key macronutrients are totalled per :data:`DAILY_NUTRIENTS`, per meal and per day,
+    and an entry that cannot resolve its nutrition is counted as unresolved and
+    forces that nutrient's total to be ``Unresolved`` rather than being summed.
     """
-    return store.verify(token, payload_digest, now, key)
+    day_entries = [entry for entry in entries if entry.date == day]
+    grouped: dict[str, list[Entry]] = {}
+    for entry in day_entries:
+        grouped.setdefault(entry.meal, []).append(entry)
+
+    meals: dict[str, MealTotal] = {}
+    for meal, group in grouped.items():
+        meals[meal] = MealTotal(
+            meal=meal,
+            entry_count=len(group),
+            unresolved_count=sum(1 for e in group if e.unknown),
+            totals={nid: _nutrient_total(nid, group) for nid in DAILY_NUTRIENTS},
+        )
+
+    return DailyTotal(
+        date=day,
+        entry_count=len(day_entries),
+        unresolved_count=sum(1 for e in day_entries if e.unknown),
+        totals={nid: _nutrient_total(nid, day_entries) for nid in DAILY_NUTRIENTS},
+        meals=meals,
+    )
+
+
+# --- the write surface: the diary's SQLite tables and their one writer path ---
+
+#: The closed set of entry sources: a human-entered diary entry (``manual``) or
+#: a value that arrived through an importer (``imported``). The point of the
+#: CHECK constraint is that no third kind of source exists — not yet, and not by
+#: accident of a typo'd write.
+_VALID_SOURCES = frozenset({"manual", "imported"})
+
+_CREATE_ENTRIES = (
+    "CREATE TABLE IF NOT EXISTS entries ("
+    "user_id TEXT NOT NULL, "
+    "date TEXT NOT NULL, "
+    "meal TEXT NOT NULL, "
+    "entry TEXT NOT NULL, "
+    "kcal REAL NOT NULL, "
+    "note TEXT, "
+    "source TEXT NOT NULL CHECK (source IN ('manual','imported')), "
+    "created_at TEXT NOT NULL, "
+    "PRIMARY KEY (user_id, date, meal, entry));"
+)
+
+_CREATE_LAST_USED = (
+    "CREATE TABLE IF NOT EXISTS last_used ("
+    "user_id TEXT NOT NULL, entry TEXT NOT NULL, meal TEXT NOT NULL, "
+    "kcal REAL NOT NULL, last_used_at TEXT NOT NULL, use_count INTEGER NOT NULL, "
+    "PRIMARY KEY (user_id, entry, meal));"
+)
+
+
+def init_db(path: str) -> sqlite3.Connection:
+    """Create the diary's tables on ``path`` and return its connection.
+
+    ``IF NOT EXISTS`` keeps each of them idempotent. The caller owns the
+    returned connection from here on — the module never opens one behind your
+    back.
+    """
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(_CREATE_ENTRIES)
+    conn.execute(_CREATE_LAST_USED)
+    conn.commit()
+    return conn
+
+
+def add_entry(
+    conn: sqlite3.Connection,
+    user_id: str,
+    date: str,
+    meal: str,
+    entry: str,
+    kcal: float,
+    note: str,
+    source: str = "manual",
+) -> None:
+    """Write one diary entry through the single writer path.
+
+    The write **upserts** on the log slot — ``(user_id, date, meal, entry)``: the
+    first write to a slot creates its row and a later write to the same slot
+    replaces it. Re-logging a meal therefore replaces the prior row instead of
+    duplicating it, while a different meal-time or a different entry names a
+    different slot and gets its own row.
+    """
+    if source not in _VALID_SOURCES:
+        raise ValueError(
+            f"source={source!r} is not one of: {', '.join(sorted(_VALID_SOURCES))}"
+        )
+    conn.execute(
+        "INSERT INTO entries "
+        "(user_id, date, meal, entry, kcal, note, source, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (user_id, date, meal, entry) DO UPDATE SET "
+        "kcal = excluded.kcal, note = excluded.note, "
+        "source = excluded.source, created_at = excluded.created_at",
+        (
+            user_id,
+            date,
+            meal,
+            entry,
+            kcal,
+            note,
+            source,
+            datetime.utcnow().isoformat(),
+        ),
+    )
+    conn.commit()
+
+
+def add_imported(
+    conn: sqlite3.Connection,
+    user_id: str,
+    date: str,
+    meal: str,
+    entry: str,
+    kcal: float,
+    note: str,
+) -> None:
+    """Write one entry stamped as ``imported`` — the importer's only door."""
+    add_entry(conn, user_id, date, meal, entry, kcal, note, source="imported")
+
+
+def get_entries(
+    conn: sqlite3.Connection,
+    user_id: str,
+    date: str | None = None,
+    meal: str | None = None,
+) -> list[sqlite3.Row]:
+    """Read one user's entries back, optionally filtered by date and/or meal."""
+    sql = (
+        "SELECT user_id, date, meal, entry, kcal, note, source, created_at "
+        "FROM entries"
+    )
+    clauses: list[str] = ["user_id = ?"]
+    params: list = [user_id]
+    if date is not None:
+        clauses.append("date = ?")
+        params.append(date)
+    if meal is not None:
+        clauses.append("meal = ?")
+        params.append(meal)
+    sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY date, meal, entry"
+    return conn.execute(sql, params).fetchall()
+
+
+def record_use(
+    conn: sqlite3.Connection,
+    user_id: str,
+    entry: str,
+    meal: str,
+    kcal: float,
+    at: str | None = None,
+) -> None:
+    """Record that ``user_id`` used ``entry`` — the per-user last-used write.
+
+    Each use bumps the entry's use count and stamps the moment of use, so the
+    diary can later rank what a user relied on. ``at`` is injectable for tests
+    and defaults to the wall clock.
+    """
+    moment = at if at is not None else datetime.utcnow().isoformat()
+    conn.execute(
+        "INSERT INTO last_used (user_id, entry, meal, kcal, last_used_at, use_count) "
+        "VALUES (?, ?, ?, ?, ?, 1) "
+        "ON CONFLICT (user_id, entry, meal) DO UPDATE SET "
+        "use_count = use_count + 1, last_used_at = excluded.last_used_at, "
+        "meal = excluded.meal, kcal = excluded.kcal",
+        (user_id, entry, meal, kcal, moment),
+    )
+    conn.commit()
+
+
+def get_top_used(
+    conn: sqlite3.Connection,
+    user_id: str,
+    limit: int = 5,
+) -> list[sqlite3.Row]:
+    """Return the entries ``user_id`` used most — best first, at most ``limit``.
+
+    The ranking is most-recently-used first, with the use count and then the
+    entry name breaking the remaining ties, so the top set comes back
+    deterministic. ``limit`` defaults to 5 — the "Log again" window — and yields
+    fewer rows when the user has used less than that.
+    """
+    return conn.execute(
+        "SELECT user_id, entry, meal, kcal, last_used_at, use_count "
+        "FROM last_used WHERE user_id = ? "
+        "ORDER BY last_used_at DESC, use_count DESC, entry "
+        "LIMIT ?",
+        (user_id, limit),
+    ).fetchall()

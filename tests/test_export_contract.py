@@ -2,7 +2,7 @@
 
 The layer test files each pin one half of the export-token system:
 ``test_tokens.py`` the stateless verifier (opaque issuance, honest
-classification), ``test_store.py`` the stateful single-use machine,
+classification), ``test_token_store.py`` the stateful single-use machine,
 ``test_redact.py`` the secret-free emissions. This file pins what a host
 app actually MEETS: the public ``foodcore`` names, driven through the
 full lifecycle and nothing else — a host app has nothing else to import.
@@ -46,7 +46,7 @@ from foodcore import (
     token_fingerprint,
     verify_export_token,
 )
-from foodcore.store import CONSUMED
+from foodcore.token_store import CONSUMED
 
 # Test host secrets, built at runtime so no credential-shaped literal exists
 # in this file (or in whatever log the test run lands in).
