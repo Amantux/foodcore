@@ -62,6 +62,7 @@ def test_export_before_the_purge_writes_the_entries(tmp_path):
     assert DIARY_EXPORT_TOMBSTONE_KEY not in loaded
 
 
+# Mutation-checked 2026-12-08: ledger row #27 (idea 48) -- widen either key set and the closed document opens; this goes red.
 def test_the_export_document_is_closed_against_unknown_keys():
     assert set(DIARY_EXPORT_DOCUMENT_KEYS) == {
         "schemaVersion",

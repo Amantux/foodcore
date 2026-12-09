@@ -422,6 +422,7 @@ def test_the_mutation_hook_refreshes_the_summary_card_after_a_successful_delete(
     assert refreshes == [True]
 
 
+# Mutation-checked 2026-12-08: ledger row #18 (idea 38) -- skip the refresh hook on a failed undo and the stale card stays; this goes red.
 def test_a_failed_mutation_still_refreshes_so_the_card_does_not_stay_stale():
     """A failed mutation rolls the card back: the hook recomputes the unchanged store."""
     diary: list[LogEntry] = [
@@ -500,6 +501,7 @@ def test_synced_store_row_is_written_with_the_provenance_stamped():
     )
 
 
+# Mutation-checked 2026-12-08: ledger row #22 (idea 47) -- let a device-local write cross into the synced store and this goes red.
 def test_device_local_write_writes_a_snapshot_and_not_the_synced_store():
     store = EntryStore()
     store.upsert(_entry("d1", "ate the rice"), "manual", origin="device-local")
@@ -783,6 +785,7 @@ def test_row_defaults_to_todays_entry() -> None:
     assert row.today == date.today().isoformat()
 
 
+# Mutation-checked 2026-12-08: ledger row #13 (idea 9) -- keep the one-tap write off the upsert path and the slot stays empty or duplicates; this goes red.
 def test_one_tap_write_writes_todays_entry_through_the_upsert_path(tmp_path) -> None:
     conn = init_db(str(tmp_path / "diary.sqlite"))
     add_entry(conn, USER, TODAY, "lunch", "2 eggs + toast", 300, "mom cooked")
@@ -942,6 +945,7 @@ def test_the_destructive_confirm_button_is_distinguished_not_by_colour_alone():
     assert DELETE_CONFIRM_VARIANT != DELETE_CANCEL_VARIANT
 
 
+# Mutation-checked 2026-12-08: ledger row #26 (idea 51) -- change the announced outcome or where focus lands after the delete and this goes red.
 def test_the_confirmed_delete_announces_its_outcome_and_lands_focus_on_the_export_control():
     """After a confirmed delete the outcome is announced and focus lands on the export control."""
     dialog = DeleteConfirmation()
