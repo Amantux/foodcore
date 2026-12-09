@@ -21,6 +21,13 @@ entries.
 
 The package also carries the household SQLite food log
 (:mod:`foodcore.diary.db`): one file, one table, no stored totals.
+
+And the versioned diary-entry surface: :mod:`foodcore.diary.contract` decides
+what an entry *is*, versioned so a shape change ships as a new version instead
+of a silent reinterpretation; :mod:`foodcore.diary.persistence` privately owns
+the SQLite file and the schema behind it; and :class:`DiaryStore` — the store
+facade — is the single boundary every versioned diary read and write lands on.
+The persistence module is private: nothing outside the package imports it.
 """
 from __future__ import annotations
 
@@ -48,6 +55,7 @@ from .store import (
     PROVENANCES,
     DiaryEntry,
     DiaryProvenanceError,
+    DiaryStore,
     EntryStore,
 )
 from .ui import (
@@ -90,6 +98,8 @@ __all__ = [
     "DiaryEntry",
     "DiaryProvenanceError",
     "EntryStore",
+    # the versioned-entry facade: the public surface over the private layer
+    "DiaryStore",
     # the SQLite household food log: one file, one table, no stored totals
     "DEFAULT_DB_PATH",
     "add_entry",
