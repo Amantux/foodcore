@@ -389,6 +389,21 @@ def test_a_custom_exclusion_is_screened_and_recorded_in_the_version():
     assert other != version
     assert "cumin" not in other
 
+    # Reproducible: the same set in a different order, with duplicates and
+    # different casing, normalises to the identical fingerprint.
+    shuffled = SensitivityProfile(
+        allergens=(), custom_exclusions=(" Coriander ", "coriander")
+    )
+    assert screen(["1 tbsp chopped coriander"], shuffled).ruleset_version == version
+
+    # Distinguishable from the base ruleset: the derived version is never the
+    # version a verdict under the base ruleset would carry.
+    assert version != allergen_ruleset().version
+
+    # The human-readable term still surfaces in the RETURNED result — verdict
+    # label and evidence — returned, not persisted in the version string.
+    assert "coriander" in v.explain()
+
 
 def test_a_custom_exclusion_not_present_is_the_fourth_state_not_safe():
     profile = SensitivityProfile(allergens=(), custom_exclusions=("coriander",))

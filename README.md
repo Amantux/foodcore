@@ -365,6 +365,8 @@ python3 -m pytest -q      # works from the checkout; no install needed
 ruff check .
 ```
 
+A fix card for an existing PR closes only when its row's guard in tests/test_regression_ledger.py passes on revert; a missing row is added as part of the fix, not as a follow-up.
+
 `conftest.py` registers the `app/` directory under the single name `foodcore`
 so the tests import exactly what a host app imports — **unconditionally**, so a
 copy of foodcore already installed on the machine cannot shadow the checkout and

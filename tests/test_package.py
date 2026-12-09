@@ -246,3 +246,15 @@ def test_the_declared_version_matches_the_build_metadata():
     # checkout there is no metadata, and the sentinel says so rather than
     # inventing a number.
     assert foodcore.__version__ in (declared, "0.0.0+source")
+
+
+def test_the_release_checklist_is_the_single_source_of_truth_for_the_three_gates():
+    """MUTATION GUARD for PR #20 (idea 42): the release checklist is the process
+    gate for the diary's undo / re-log surface. The gates are owner-attested,
+    not CI-enforced -- delete or gut the document and this goes red.
+    """
+    text = (PKG_DIR.parent / "docs" / "release-checklist.md").read_text(encoding="utf-8")
+    assert "single source of truth" in text
+    assert "owner-attested, not CI-enforced" in text
+    for gate in ("Gate (a)", "Gate (b)", "Gate (c)"):
+        assert gate in text, "the checklist no longer names %s" % gate

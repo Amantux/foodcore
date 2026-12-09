@@ -274,6 +274,7 @@ def _diary_source_files() -> list[Path]:
     )
 
 
+# Mutation-checked 2026-12-08: ledger row #21 (idea 46) -- hand-write one entry key outside the contract module and this goes red.
 def test_no_module_outside_the_contract_builds_an_entry_dict_by_hand() -> None:
     """Grep the diary sources: nothing but the contract may hand-write the entry
     shape, so no module can build an Entry dict by hand and drift from it."""

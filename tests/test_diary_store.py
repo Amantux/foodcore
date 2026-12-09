@@ -41,6 +41,7 @@ def test_upsert_refuses_an_entry_outside_the_contract_vocabulary() -> None:
         store.upsert({**SAMPLE, "provenance": "guessed"})
 
 
+# Mutation-checked 2026-12-08: ledger row #24 (idea 77) -- keep a write off the persisted contract path and a fresh store reads nothing back; this goes red.
 def test_a_fresh_store_reads_back_an_entry_written_by_a_previous_store(tmp_path: Path) -> None:
     """The store is durable: a fresh instance opened on the same backing file
     reads back what the previous instance wrote, through the contract schema."""
