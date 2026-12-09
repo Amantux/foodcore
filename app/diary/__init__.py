@@ -28,6 +28,10 @@ of a silent reinterpretation; :mod:`foodcore.diary.persistence` privately owns
 the SQLite file and the schema behind it; and :class:`DiaryStore` — the store
 facade — is the single boundary every versioned diary read and write lands on.
 The persistence module is private: nothing outside the package imports it.
+
+And the SQLite storage seam (:mod:`foodcore.diary.seam`): the ``diary`` table
+whose write paths assign ``provenance`` themselves and whose column CHECK
+refuses anything else, even a raw write that never went through the seam.
 """
 from __future__ import annotations
 
@@ -49,6 +53,17 @@ from .db import (
     init_db,
     list_entries,
     update_entry,
+)
+from .seam import (
+    ALLOWED_PROVENANCES,
+    DIARY_SCHEMA,
+    IMPORTED_PROVENANCE,
+    IMPORT_ALLOWED_PROVENANCES,
+    PROVENANCE_IMPORTED,
+    PROVENANCE_MANUAL,
+    add_manual_entry,
+    open_diary,
+    upsert_entry,
 )
 from .store import (
     ORIGINS,
@@ -110,6 +125,17 @@ __all__ = [
     "init_db",
     "list_entries",
     "update_entry",
+    # the SQLite storage seam: the diary table, its provenance CHECK, and the
+    # write paths that assign provenance themselves and refuse a claimed one
+    "ALLOWED_PROVENANCES",
+    "DIARY_SCHEMA",
+    "IMPORTED_PROVENANCE",
+    "IMPORT_ALLOWED_PROVENANCES",
+    "PROVENANCE_IMPORTED",
+    "PROVENANCE_MANUAL",
+    "add_manual_entry",
+    "open_diary",
+    "upsert_entry",
     # the toast / inline edit sheet / 'Log again' row / full delete: in-memory
     # UI state over the write seam, the one-tap re-log that writes through
     # foodcore.store, and the delete flow's named trigger, confirmation and outcome

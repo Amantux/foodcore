@@ -50,6 +50,7 @@ _PURGE_SWEEP = REPO_ROOT / "app" / "purge.py"
 _CSV_IMPORTER = REPO_ROOT / "app" / "importer.py"
 _EXPORT_WRITER = REPO_ROOT / "app" / "diary_export.py"
 _HOUSEHOLD_LOG = REPO_ROOT / "app" / "diary" / "db.py"
+_SEAM = REPO_ROOT / "app" / "diary" / "seam.py"
 _TOKEN_STORE = REPO_ROOT / "app" / "token_store.py"
 _DIARY_UI = REPO_ROOT / "app" / "diary" / "ui.py"
 
@@ -64,6 +65,7 @@ _EXEMPTIONS = (
     _CSV_IMPORTER,  # holds the sqlite3 Connection type; every write goes through foodcore.store
     _EXPORT_WRITER,  # opens the device-local diary in order to write it out
     _HOUSEHOLD_LOG,  # the household food log: one file, one table, its own public API
+    _SEAM,  # the SQLite storage seam: one file, its own table and provenance CHECK, its own public API
     _TOKEN_STORE,  # public storage for the host's export tokens, not the diary
     _DIARY_UI,  # holds the sqlite3 Connection type; writes go through foodcore.store
 )

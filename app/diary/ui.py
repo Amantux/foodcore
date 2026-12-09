@@ -377,7 +377,7 @@ class EditSheet:
         """Delete the entry being edited.
 
         Returns True when the entry was taken back; False when there was no delete
-        control to tap.
+        control to tap, in which case the entry is left exactly as it was written.
         """
         if self.delete is None:
             return False
