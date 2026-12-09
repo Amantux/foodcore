@@ -108,6 +108,12 @@ def test_public_surface_is_small_and_explicit():
         "Dataset", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
         "load_dataset", "build_dataset",
         "__version__", "RULE_EPOCH", "DATASET_SCHEMA_VERSION", "rule_version",
+        # the export-token host contract (README: "Export tokens")
+        "verify_export_token", "TokenStore", "TokenStoreError",
+        "full_delete", "FullDeleteReceipt", "token_fingerprint",
+        "ExportTokenError", "MalformedTokenError",
+        "OK", "EXPIRED", "INVALID", "REVOKED",
+        "redact_secrets", "REDACTED",
     }
 
 
