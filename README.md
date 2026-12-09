@@ -94,6 +94,11 @@ Everything else is private and may change without notice.
 | `build_dataset(out_path, *, sources, foods, portions, nutrients)` | write a dataset file (used by the CLI, tests, and any host with a source foodcore has no adapter for). Returns row counts **counted from the finished file**, so rows that collapsed on a primary key are reported as one — compare them against what you passed in. Raises `DatasetError` for a bad destination, `ValueError` for a bad row |
 | `rule_version(kind)`, `RULE_EPOCH`, `__version__`, `DATASET_SCHEMA_VERSION` | versioning (see below) |
 | `foodcore.convert`, `.nutrition`, `.allergens`, `.dietary` | the engines, imported lazily so `import foodcore` works without them |
+| `verify_export_token(store, token, payload_digest, now, key)` | the host-facing gate (see below): verify an export token and spend it. Returns one of `OK` / `EXPIRED` / `INVALID` / `REVOKED`; malformed input raises `ExportTokenError` (parent of `MalformedTokenError`) — never a silent accept |
+| `TokenStore`, `TokenStoreError` | the single-use export-token store: its own SQLite file, `issue` / `verify` / `revoke` / `state` |
+| `full_delete`, `FullDeleteReceipt`, `token_fingerprint` | the full-delete sweep and its host-visible receipt, fingerprinted and never double-counting |
+| `OK`, `EXPIRED`, `INVALID`, `REVOKED` | the four-word status vocabulary the gate returns, and nothing else |
+| `redact_secrets`, `REDACTED` | scrub token material, digests, and nonces out of anything you log |
 
 Two ways to get from a name to a food, and they are not interchangeable:
 
@@ -224,6 +229,80 @@ returns `Unresolved("qualifier_required")` and names the choices.
 registry in your own schema, map `to_dict()` into your table; if you don't, ignore
 it. An ORM base class here would drag SQLAlchemy into every consumer.
 
+## Export tokens: the host-facing contract
+
+A host that hands an export to another process — a sync, a backup a consumer
+picks up later, a handoff between its own services — proves *this payload may
+be read, until this moment* with an opaque token, and **verifies the token
+before trusting the export**. The token carries no payload and not even its
+digest: both are bound through a host-keyed HMAC, so a token can be passed
+around, logged, and lost without leaking what it stands for. The store file
+never holds a bearer token either — only the nonce and digest it needs to
+check the binding — so a copy of it cannot mint or replay an export.
+
+```python
+import foodcore
+
+# Once per host: the token store is its own SQLite file, kept separate from
+# the read-only reference dataset — token state must survive dataset rebuilds.
+store = foodcore.TokenStore("/config/mymeal/export-tokens.sqlite")
+host_key = ...        # bytes; only your side holds it
+payload_digest = ...  # sha256 hex of the export payload
+nonce = ...           # unique per token
+
+# Export side: mint a token standing in for the payload you are exporting.
+token = store.issue(payload_digest, expires_at, nonce, host_key)
+
+# Verify side: BEFORE trusting the export, spend the token.
+status = foodcore.verify_export_token(store, token, payload_digest, now, host_key)
+if status != foodcore.OK:
+    refuse_the_export(status)
+```
+
+**`verify_export_token` never silently accepts.** It returns one of four
+words, and `ok` means the MAC, the digest binding, the expiry window (with a
+bounded 60-second clock tolerance), and the store's single-use state all
+checked out:
+
+| status | means |
+|---|---|
+| `foodcore.OK` | genuine, bound to this payload, unexpired, and now spent — trust the export, once |
+| `foodcore.EXPIRED` | past `expires_at` plus the clock tolerance |
+| `foodcore.INVALID` | not genuine, not bound to this payload, or never recorded in this store |
+| `foodcore.REVOKED` | already spent or revoked — a replay, never a second trust |
+
+Malformed input raises instead of returning: a string that is not a token
+raises `MalformedTokenError`, and broken arguments (a non-string token, a
+non-finite clock, an empty key or digest) raise `ExportTokenError` — its
+parent, so one `except ExportTokenError` covers every refusal.
+`tests/test_export_contract.py` pins the no-silent-accept guarantee as a
+matrix: wrong key, wrong digest, tampered segments, another store's token,
+replays, and garbage all come back refused, and the one input allowed to open
+the gate opens it exactly once.
+
+Tokens are **single-use**: the first successful verify spends the token
+(`issued` → `consumed`), so a replayed export comes back `revoked` no matter
+how many times or how late it is tried. A spent token replayed *after* its
+expiry refuses as `expired` — the stateless layer owns the clock — but the row
+keeps its `consumed` state: terminal states are never rewritten, so the spend
+is never forgotten. The refusal is the guarantee; the row is the record.
+
+The store honours only tokens it issued itself, so issuing and verifying share
+the host's store file and key — across threads and across processes, because
+state is written as it happens, but never with another host's store. A host
+full delete sweeps every outstanding token in one atomic pass:
+`full_delete(store)` returns a `FullDeleteReceipt` carrying the count and the
+killed tokens identified by one-way fingerprint (`token_fingerprint(nonce)`),
+never by token material. Consumed, revoked, and expired rows are terminal and
+never double-counted, so a second delete counts nothing.
+
+A token **is a credential**, so scrub anything you log around the path:
+`foodcore.redact_secrets(text, [token, payload_digest, nonce])` replaces every
+occurrence — longest first, so no overlapping tail survives — with the stable
+`[redacted]` placeholder. The receipt, the fingerprints, and every error
+message are already free of bearer material; the store file is the host's own
+to keep.
+
 ## The diary
 
 The household food diary (`app/diary/`) is the user's own log of what was eaten,
@@ -297,6 +376,8 @@ cd foodcore
 python3 -m pytest -q      # works from the checkout; no install needed
 ruff check .
 ```
+
+A fix card for an existing PR closes only when its row's guard in tests/test_regression_ledger.py passes on revert; a missing row is added as part of the fix, not as a follow-up.
 
 `conftest.py` registers the `app/` directory under the single name `foodcore`
 so the tests import exactly what a host app imports — **unconditionally**, so a

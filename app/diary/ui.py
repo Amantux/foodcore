@@ -1,4 +1,4 @@
-"""The diary's transient toast and inline edit sheet.
+"""The diary's transient toast, inline edit sheet, 'Log again' row and full-delete control.
 
 After a successful log the diary shows a transient toast that carries the logged
 summary and an Undo control. The toast is time-boxed: it auto-expires after
@@ -33,12 +33,100 @@ upsert; deleting removes the entry being edited.
 
 No schema change: the owning session keeps the sheet's state in memory and the
 storage keeps whatever writes it receives.
+
+The home / day view also renders the diary's 'Log again' row: a horizontally
+scrollable strip of one-tap re-log chips, best first, at most ``LOG_AGAIN_LIMIT``
+of them, taken from the user's per-user last-used ranking. Each chip is a single
+tap that writes today's entry -- the same entry, with its own meal-time and
+quantity -- through the store's single writer path, so re-logging lands as an
+upsert on the log slot instead of duplicating, and bumps the last-used roll
+behind it.
+
+When the user has fewer than ``LOG_AGAIN_LIMIT`` known entries the remaining row
+slots are filled with the search-first add affordance: the add sheet opens with a
+search field as its primary control, rather than logging a known entry.
+
+The row owns the slots and the write; the host owns the scrolling and the tap.
+That keeps the storage policy in one place and the rendering a thin choice.
+
+Once the tap's write covers today's slot -- the upsert lands, so today's slot now
+has an entry for that meal-time -- the home shows the 'Logged' confirmation for
+that slot, minted by :func:`logged_after_write` from the write's outcome.
+
+The diary's full delete takes every entry on the device, so the control that
+asks for it has to be unmistakable to a screen reader and to a keyboard user.
+It keeps its icon and adds an explicit text name, so the button is never an
+icon-only control and never relies on colour or icon alone: the text is the
+button's accessible name, which a screen reader announces, and the icon beside
+it stays decorative. A keyboard user reaches the control by tab order like any
+other button and activates it with Enter or Space like any other button.
+
+That button opens a modal confirmation. The dialog carries the plain-language
+consequence copy (what is deleted and that it cannot be undone), traps keyboard
+focus inside it -- Tab and Shift+Tab cycle within the dialog -- dismisses on
+Escape, and hands focus back to the delete trigger when it is dismissed without
+deleting. The destructive confirm button keeps the icon and adds a text label,
+and is given a distinct border and weight, so the irreversible action is told
+apart from the safe cancel by more than colour.
+
+Once the destructive confirm is used, the full delete is confirmed and the
+outcome is announced: the plain-language confirmation that every diary entry has
+been deleted goes into the delete flow's polite live region, which carries the
+announcement and is never the focus target. Focus then lands on a meaningful
+control -- the diary export control, the next focusable element in the document
+once the diary is empty. The live region announces; the export control receives
+the focus, because a polite live region (``role="status"``) is not focusable, so
+focus aimed at it silently fails.
 """
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Callable
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+# The write surface lives one package up: ``foodcore.store`` owns the diary's
+# SQLite tables (the slot upsert and the last-used roll). ``.store`` — this
+# package's own store — is the provenance-stamped entry seam, a different layer.
+from ..store import add_entry, record_use
+
+__all__ = [
+    # the post-log toast and the inline edit sheet
+    "TOAST_WINDOW_SECONDS",
+    "UNDO_LABEL",
+    "SAVE_LABEL",
+    "DELETE_LABEL",
+    "LOG_AGAIN_LIMIT",
+    "UndoHandler",
+    "SaveHandler",
+    "DeleteHandler",
+    "LogEntry",
+    "undo_handler_for",
+    "save_handler_for",
+    "delete_handler_for",
+    "LogToast",
+    "EditSheet",
+    # the 'Log again' row: the one-tap re-log over foodcore.store's writer path
+    "LogAgainChip",
+    "LogAgainRow",
+    "log_again_write",
+    "logged_after_write",
+    # the full-delete control and its confirmation dialog
+    "DELETE_BUTTON_LABEL",
+    "DeleteButton",
+    "DELETE_CONFIRMATION_WARNING",
+    "DELETE_CONFIRM_LABEL",
+    "DELETE_CANCEL_LABEL",
+    "DELETE_CANCEL_VARIANT",
+    "DELETE_CONFIRM_VARIANT",
+    "DELETE_CANCEL_KEY",
+    "DeleteConfirmation",
+    "next_focus",
+    "DELETE_OUTCOME_MESSAGE",
+    "DELETE_OUTCOME_LIVE_REGION_ID",
+    "DELETE_OUTCOME_LIVE_REGION_ROLE",
+    "DELETE_OUTCOME_FOCUS_TARGET",
+]
 
 #: How long the post-log toast stays on screen before it auto-expires, in seconds.
 TOAST_WINDOW_SECONDS = 10
@@ -52,8 +140,9 @@ SAVE_LABEL = "Save"
 #: The label of the Delete control the edit sheet renders.
 DELETE_LABEL = "Delete"
 
-#: The one-tap Undo: take back the just-logged entry. Returns whether it went through.
-UndoHandler = Callable[[], bool]
+#: How many entries the 'Log again' row offers -- the top of the per-user
+#: last-used ranking, best first, and the whole window the row renders.
+LOG_AGAIN_LIMIT = 5
 
 
 @dataclass(frozen=True)
@@ -70,6 +159,9 @@ class LogEntry:
     kcal: float
     note: str | None = None
 
+
+#: The one-tap Undo: take back the just-logged entry. Returns whether it went through.
+UndoHandler = Callable[[], bool]
 
 #: The one-tap Save: persist the edited diary entry. Returns whether it went through.
 SaveHandler = Callable[[LogEntry], bool]
@@ -290,3 +382,243 @@ class EditSheet:
         if self.delete is None:
             return False
         return bool(self.delete())
+
+
+@dataclass(frozen=True)
+class LogAgainChip:
+    """One slot of the 'Log again' row.
+
+    An entry chip carries the entry text plus the meal-time and quantity the
+    one-tap write lands on. A slot with no entry is the search-first add
+    affordance: the host opens the add sheet with a search field instead of
+    logging a known entry.
+    """
+
+    entry: str | None
+    meal: str | None = None
+    kcal: float | None = None
+
+    @property
+    def is_add(self) -> bool:
+        """Whether this slot is the search-first add affordance."""
+        return self.entry is None
+
+
+@dataclass(frozen=True)
+class LogAgainRow:
+    """The 'Log again' row: the day it writes to, and its slots."""
+
+    chips: tuple[LogAgainChip, ...]
+    today: str
+
+    @classmethod
+    def for_top_used(
+        cls,
+        top_used: Iterable[Mapping[str, Any]],
+        *,
+        limit: int = LOG_AGAIN_LIMIT,
+        today: str | None = None,
+    ) -> "LogAgainRow":
+        """Build the row from a top-used ranking, best first.
+
+        ``top_used`` is the task-1 query's answer -- most recently used first,
+        already capped at ``limit``. The row renders those entries and fills the
+        remaining slots with the search-first add chip, so a strip always offers
+        ``limit`` affordances and never fewer.
+        """
+        chips = tuple(
+            LogAgainChip(entry=row["entry"], meal=row["meal"], kcal=row["kcal"])
+            for row in top_used
+        )[:limit]
+        while len(chips) < limit:
+            chips = chips + (LogAgainChip(entry=None, meal=None, kcal=None),)
+        return cls(chips=chips, today=today if today is not None else date.today().isoformat())
+
+    @property
+    def add_chips(self) -> tuple[LogAgainChip, ...]:
+        """The row slots that are the search-first add affordance."""
+        return tuple(chip for chip in self.chips if chip.is_add)
+
+    def chip_at(self, index: int) -> LogAgainChip:
+        """The slot at ``index`` -- the render reads slots off the row."""
+        return self.chips[index]
+
+
+def log_again_write(
+    conn: sqlite3.Connection,
+    user_id: str,
+    row: LogAgainRow,
+    chip: LogAgainChip,
+) -> bool:
+    """One-tap write for a tapped chip, through the store's single writer path.
+
+    The write lands on ``row.today`` with the chip's own meal-time and quantity,
+    via :func:`foodcore.store.add_entry` -- the upsert on the log slot -- and bumps
+    the last-used roll. Returns ``True`` when an entry was written, ``False`` when
+    the slot is the search-first add affordance, in which case the host opens the
+    add sheet with a search field instead of logging.
+    """
+    if chip.is_add or chip.entry is None or chip.meal is None or chip.kcal is None:
+        return False
+    add_entry(conn, user_id, row.today, chip.meal, chip.entry, chip.kcal, "")
+    record_use(conn, user_id, chip.entry, chip.meal, chip.kcal)
+    return True
+
+
+def logged_after_write(
+    conn: sqlite3.Connection,
+    user_id: str,
+    row: LogAgainRow,
+    chip: LogAgainChip,
+    *,
+    undo: UndoHandler | None = None,
+    window_seconds: int = TOAST_WINDOW_SECONDS,
+    now: datetime | None = None,
+) -> LogToast | None:
+    """One-tap log that ends in the 'Logged' confirmation for today's slot.
+
+    The tap writes through :func:`log_again_write` -- the upsert on the log slot --
+    so a ``True`` return means today's slot is covered and the write landed. When
+    it did, mint the transient 'Logged' confirmation for that slot via
+    :meth:`LogToast.after_log` and return it for the home to render; ``None`` means
+    the slot was the search-first add affordance, so no entry was written and there
+    is nothing logged to confirm.
+    """
+    if not log_again_write(conn, user_id, row, chip) or chip.entry is None:
+        return None
+    return LogToast.after_log(
+        f"Logged: {chip.entry}",
+        undo=undo,
+        window_seconds=window_seconds,
+        now=now,
+    )
+
+
+#: The explicit accessible name of the delete button. The delete control keeps
+#: its icon and adds this text name, so the destructive delete-all action is
+#: named rather than icon-only, and never relies on colour or icon alone: the
+#: text is the button's accessible name, which a screen reader announces, and
+#: the icon beside it stays decorative. A keyboard user reaches the control by
+#: tab order like any other button and activates it with Enter or Space like any
+#: other button.
+DELETE_BUTTON_LABEL = "Delete all diary entries"
+
+#: The plain-language consequence copy of the full-delete confirmation: what
+#: is deleted (every diary entry on this device) and that it cannot be undone.
+DELETE_CONFIRMATION_WARNING = (
+    "This deletes every diary entry on this device. This cannot be undone."
+)
+
+#: The destructive confirm button's label: the icon is kept and this text name
+#: is added, so the irreversible action is named rather than icon-only.
+DELETE_CONFIRM_LABEL = "Delete all diary entries"
+
+#: The safe dismiss button's label.
+DELETE_CANCEL_LABEL = "Cancel"
+
+#: The destructive button's visual variant: a distinct border and weight, so
+#: the destructive action is told apart from the safe cancel by more than colour.
+DELETE_CONFIRM_VARIANT = "destructive"
+
+#: The safe dismiss button's visual variant.
+DELETE_CANCEL_VARIANT = "secondary"
+
+#: The dismiss key that cancels the confirmation without deleting.
+DELETE_CANCEL_KEY = "Escape"
+
+#: The outcome announced in the delete flow's live region once the full delete is
+#: confirmed and every diary entry has been purged: plain language, no content.
+DELETE_OUTCOME_MESSAGE = "All entries deleted"
+
+#: The aria-live region the deletion outcome is announced through, by stable id,
+#: and the politeness screen readers apply to it: polite (``role="status"``), so the
+#: outcome is announced as a status without interrupting the user mid-task. The
+#: outcome message is written into this region when the delete is confirmed; the
+#: region carries the announcement, and the post-delete focus lands on the focusable
+#: export control instead of on the region itself.
+DELETE_OUTCOME_LIVE_REGION_ID = "delete-outcome"
+
+#: The politeness of the outcome live region: polite (``role="status"``).
+DELETE_OUTCOME_LIVE_REGION_ROLE = "status"
+
+#: The focusable element the post-delete focus lands on after a confirmed full
+#: delete: the diary export control — the meaningful next action once every diary
+#: entry is gone, the export control the host builds (ideas 48/50). It is a real,
+#: focusable control, so actual keyboard focus moves to it once the delete is
+#: confirmed; the outcome live region carries the announcement and is never the
+#: focus target, because a polite live region (``role="status"``) is not focusable
+#: and focus aimed at it silently fails.
+DELETE_OUTCOME_FOCUS_TARGET = "diary-export"
+
+
+@dataclass(frozen=True)
+class DeleteButton:
+    """The full-delete trigger: the icon is kept, the text name is added."""
+
+    label: str = DELETE_BUTTON_LABEL
+
+    @property
+    def accessible_name(self) -> str:
+        """The accessible name: the control's text, never the icon alone."""
+        return self.label
+
+
+def next_focus(current: str, order: Sequence[str], *, forward: bool = True) -> str:
+    """Return the next focus target within a focus-trapped container.
+
+    ``Tab`` (``forward=True``) and ``Shift+Tab`` (``forward=False``) cycle
+    within ``order``: the last target wraps to the first and the first wraps to
+    the last, so focus never escapes a modal dialog.
+    """
+    if not order:
+        return current
+    index = order.index(current) if current in order else -1
+    step = 1 if forward else -1
+    return order[(index + step) % len(order)]
+
+
+@dataclass(frozen=True)
+class DeleteConfirmation:
+    """The modal full-delete confirmation: copy, focus trap, cancel, focus return,
+    outcome, post-delete focus."""
+
+    warning: str = DELETE_CONFIRMATION_WARNING
+    confirm_label: str = DELETE_CONFIRM_LABEL
+    cancel_label: str = DELETE_CANCEL_LABEL
+
+    @property
+    def destructive(self) -> bool:
+        """Whether the confirm button is the destructive action."""
+        return True
+
+    @property
+    def cancel_key(self) -> str:
+        """The key that dismisses the dialog without deleting."""
+        return DELETE_CANCEL_KEY
+
+    @property
+    def focus_return(self) -> DeleteButton:
+        """The delete trigger that regains focus when the dialog is dismissed."""
+        return DeleteButton()
+
+    @property
+    def focus_order(self) -> tuple[str, ...]:
+        """The modal's tab order: the safe cancel first, the destructive last."""
+        return (self.cancel_label, self.confirm_label)
+
+    @property
+    def initial_focus(self) -> str:
+        """Where focus lands when the dialog opens: inside the modal."""
+        return self.cancel_label
+
+    @property
+    def outcome_message(self) -> str:
+        """The outcome announced in the live region once the delete is confirmed."""
+        return DELETE_OUTCOME_MESSAGE
+
+    @property
+    def post_delete_focus(self) -> str:
+        """The focusable element focus lands on after a confirmed delete: the diary
+        export control — the meaningful next action once the diary is empty. The
+        outcome live region announces the result; it never receives focus."""
+        return DELETE_OUTCOME_FOCUS_TARGET

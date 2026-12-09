@@ -274,8 +274,37 @@ def test_a_custom_diet_is_screened_and_recorded_in_the_version():
     v = screening.verdict("no_nightshades")
     assert v.state is DietState.INCOMPATIBLE
     assert any(ev.match_kind == "custom_exclusion" for ev in v.evidence)
-    assert "custom(no_nightshades" in screening.ruleset_version
+    version = screening.ruleset_version
+    # The version fingerprints the exclusion set — diet key, count and a sha256
+    # prefix — never the term text itself.
+    assert re.fullmatch(
+        r"dietary/[\d.]+\+custom\(no_nightshades/\d+:[0-9a-f]{12}\)", version
+    )
+    for term in ("tomato", "aubergine", "potato"):
+        assert term not in version
     assert v.permitted_under(DietPolicy.STRICT) is False
+
+    # Reproducible: the same set in a different order, with duplicates and
+    # different casing, normalises to the identical fingerprint.
+    shuffled = CustomDiet(key="no_nightshades", label="No nightshades",
+                          exclusions=(" potato ", "Tomato", "aubergine", "aubergine"))
+    assert screen_diets(
+        ["2 tomatoes"], ("vegan",), custom=shuffled
+    ).ruleset_version == version
+
+    # Distinguishable: a different exclusion set fingerprints differently, and
+    # the derived version is never the base ruleset's version.
+    other = CustomDiet(key="no_nightshades", label="No nightshades",
+                       exclusions=("tomato",))
+    assert screen_diets(
+        ["2 tomatoes"], ("vegan",), custom=other
+    ).ruleset_version != version
+    assert version != dietary_ruleset().version
+
+    # The human-readable terms still surface in the RETURNED result — evidence
+    # quote what matched — returned, not persisted in the version string.
+    assert any(ev.matched_term == "tomato" for ev in v.evidence)
+    assert any("tomato" in ev.describe() for ev in v.evidence)
 
 
 def test_a_custom_diet_version_is_the_hashed_key_shape_and_the_key_is_validated():

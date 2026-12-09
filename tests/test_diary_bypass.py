@@ -15,9 +15,11 @@ The walk skips the private layer itself, the store facade that is the sanctioned
 boundary into it, the reference-data storage that owns a public SQLite file of
 its own (``load_dataset`` / ``build_dataset`` are public API, and that layer is
 not the diary), the whole ``tests/`` tree -- the tests are the consumers
-*of* the boundary, not its violators -- and the base's store-owning modules
-(see ``_EXEMPTIONS``): each one owns the database it opens, and none of them
-is a caller of the private diary-entry layer.
+*of* the boundary, not its violators -- the generated build artefacts a
+``pip install .`` stages inside the checkout (``build/``, ``dist/`` and
+``*.egg-info``: copies of the source, not source), and the base's
+store-owning modules (see ``_EXEMPTIONS``): each one owns the database it
+opens, and none of them is a caller of the private diary-entry layer.
 """
 from __future__ import annotations
 
@@ -48,6 +50,8 @@ _PURGE_SWEEP = REPO_ROOT / "app" / "purge.py"
 _CSV_IMPORTER = REPO_ROOT / "app" / "importer.py"
 _EXPORT_WRITER = REPO_ROOT / "app" / "diary_export.py"
 _HOUSEHOLD_LOG = REPO_ROOT / "app" / "diary" / "db.py"
+_TOKEN_STORE = REPO_ROOT / "app" / "token_store.py"
+_DIARY_UI = REPO_ROOT / "app" / "diary" / "ui.py"
 
 #: The files the bypass guard does not apply to, with why.
 _EXEMPTIONS = (
@@ -60,7 +64,16 @@ _EXEMPTIONS = (
     _CSV_IMPORTER,  # holds the sqlite3 Connection type; every write goes through foodcore.store
     _EXPORT_WRITER,  # opens the device-local diary in order to write it out
     _HOUSEHOLD_LOG,  # the household food log: one file, one table, its own public API
+    _TOKEN_STORE,  # public storage for the host's export tokens, not the diary
+    _DIARY_UI,  # holds the sqlite3 Connection type; writes go through foodcore.store
 )
+
+#: Generated build artefacts staged inside the checkout: ``pip install .``
+#: copies the package under ``build/`` and drops an egg-info directory beside
+#: it. They are copies of the source, not source -- scanning them flags the
+#: very files the exemptions cover, under paths the exemptions do not name.
+#: The repo's .gitignore already treats all of them as generated.
+_BUILD_ARTEFACT_PARTS = ("build", "dist")
 
 
 def _module_of(path: pathlib.Path) -> tuple[str, str]:
@@ -125,7 +138,13 @@ def _scan(path: pathlib.Path) -> tuple[set[str], bool]:
 def _scanned_files():
     for path in sorted(REPO_ROOT.rglob("*.py")):
         rel = path.relative_to(REPO_ROOT)
-        if any(part.startswith(".") or part == "__pycache__" for part in rel.parts[:-1]):
+        if any(
+            part.startswith(".")
+            or part == "__pycache__"
+            or part in _BUILD_ARTEFACT_PARTS
+            or part.endswith(".egg-info")
+            for part in rel.parts[:-1]
+        ):
             continue
         if rel.parts[0] == "tests":
             continue

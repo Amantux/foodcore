@@ -1,15 +1,72 @@
-"""The diary-store facade — the five operations, end to end.
+"""The diary write seam and the store facade — both hold.
 
-The store is the public surface of the diary: it validates through the versioned
-entry contract and persists through the private persistence layer, and every
-operation below is written against that boundary.
+The write seam goes through the contract: the upsert path builds entries
+through it. The store facade is the public surface of the diary: it validates
+through the versioned entry contract and persists through the private
+persistence layer, and every operation below is written against that boundary.
 """
+from pathlib import Path
+
 import pytest
 
+from foodcore.diary import Entry, EntryStore, PROVENANCE_VOCABULARY
 from foodcore.diary.contract import ENTRY_CONTRACT_VERSION, EntryContractError
-from foodcore.diary.persistence import Entry
+from foodcore.diary.persistence import Entry as StoredEntry
 from foodcore.diary.store import DiaryStore
-from foodcore.provenance import Provenance
+from foodcore.provenance import Provenance, VocabularyError
+
+
+#: The minimal sample entry the upsert path is checked against.
+SAMPLE = {
+    "id": "e-2026-01-01-0001",
+    "createdAt": "2026-01-01T09:00:00",
+    "updatedAt": "2026-01-01T09:00:00",
+    "foods": [{"food": "eggs", "quantity": 2}],
+    "provenance": "manual",
+}
+
+
+def test_the_store_reads_the_contract_vocabulary() -> None:
+    assert EntryStore().provenance_vocabulary == PROVENANCE_VOCABULARY
+    assert frozenset({"manual", "imported"}) == PROVENANCE_VOCABULARY
+
+
+def test_upsert_builds_the_entry_through_the_contract() -> None:
+    entry = EntryStore().upsert(SAMPLE)
+
+    assert entry.id == "e-2026-01-01-0001"
+    assert entry.created_at == "2026-01-01T09:00:00"
+    assert entry.updated_at == "2026-01-01T09:00:00"
+    assert entry.provenance == "manual"
+    assert len(entry.foods) == 1
+    assert entry.foods[0].food == "eggs"
+    assert entry.foods[0].quantity == 2
+
+
+def test_upsert_refuses_an_entry_outside_the_contract_vocabulary() -> None:
+    store = EntryStore()
+
+    with pytest.raises(VocabularyError):
+        store.upsert({**SAMPLE, "provenance": "guessed"})
+
+
+# Mutation-checked 2026-12-08: ledger row #24 (idea 77) -- keep a write off the persisted contract path and a fresh store reads nothing back; this goes red.
+def test_a_fresh_store_reads_back_an_entry_written_by_a_previous_store(tmp_path: Path) -> None:
+    """The store is durable: a fresh instance opened on the same backing file
+    reads back what the previous instance wrote, through the contract schema."""
+    first = EntryStore(tmp_path / "diary.sqlite")
+    entry = first.upsert(SAMPLE)
+
+    second = EntryStore(tmp_path / "diary.sqlite")
+    stored = second.get(entry.id)
+
+    assert stored is not None
+    assert stored == entry
+    assert stored.to_dict() == entry.to_dict()
+    assert Entry.from_dict(stored.to_dict()) == stored
+
+
+# --- the versioned-entry facade: the five operations, end to end -------------
 
 
 def make_provenance(**overrides) -> Provenance:
@@ -66,7 +123,7 @@ def test_upsert_entry_stamps_the_provenance_and_stores_the_entry(store):
     assert stored.created_at == "2026-12-02T12:00:00+00:00"
 
     assert store.list_recent() == [
-        Entry(
+        StoredEntry(
             id=1,
             food_key="usda:168893",
             measure="cup",

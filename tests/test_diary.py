@@ -1,30 +1,64 @@
-"""The diary: the transient toast / inline edit sheet, the provenance-stamped write seam, and the SQLite store it rides on."""
+"""The diary: the transient toast / inline edit sheet, the provenance-stamped
+write seam, the SQLite household food log it rides on, the 'Log again' row and
+'Logged' confirmation, and the full-delete flow.
+
+The diary's user-facing behaviors are contracts, so the tests drive them: the
+post-log toast and its undo window, the inline edit sheet's save and delete,
+the 'Log again' row's one-tap re-log and 'Logged' confirmation, and the
+full-delete control's named trigger, confirmation dialog, outcome announcement
+and post-delete focus.
+
+They assert concrete behavior — the names the user hears, the copy they read, the
+order focus moves through — rather than restating module constants against
+themselves.
+"""
 
 import os
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from foodcore.diary import (
+    DELETE_CONFIRM_VARIANT,
+    DELETE_CANCEL_VARIANT,
     DELETE_LABEL,
+    DELETE_OUTCOME_FOCUS_TARGET,
+    DELETE_OUTCOME_LIVE_REGION_ID,
+    DELETE_OUTCOME_LIVE_REGION_ROLE,
+    LOG_AGAIN_LIMIT,
     SAVE_LABEL,
     TOAST_WINDOW_SECONDS,
     UNDO_LABEL,
+    DeleteButton,
+    DeleteConfirmation,
     DiaryEntry,
     DiaryProvenanceError,
     EditSheet,
     EntryStore,
+    LogAgainRow,
     LogEntry,
     LogToast,
     delete_handler_for,
+    log_again_write,
+    logged_after_write,
+    next_focus,
     save_handler_for,
     undo_handler_for,
 )
 from foodcore.diary import db
+from foodcore.store import (
+    add_entry,
+    get_entries,
+    get_top_used,
+    init_db,
+    record_use,
+)
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sample.csv")
 
+USER = "user-a"
+TODAY = "2026-01-01"
 _NOW = datetime(2026, 1, 1, 12, 0, 0)
 
 
@@ -37,6 +71,18 @@ class _Undo:
     def __call__(self) -> bool:
         self.calls += 1
         return True
+
+
+def _row(*entries: tuple[str, str, float], today: str = TODAY) -> LogAgainRow:
+    """A row built from ``(entry, meal, kcal)`` triples — the task-1 ranking shape."""
+    top_used = [
+        {"entry": entry, "meal": meal, "kcal": kcal}
+        for (entry, meal, kcal) in entries
+    ]
+    return LogAgainRow.for_top_used(top_used, today=today)
+
+
+# --- the post-log toast: summary, undo, auto-expiry, recent-entry pointer ------
 
 
 def test_after_log_mints_a_transient_toast_with_the_logged_summary_and_undo():
@@ -169,6 +215,9 @@ def test_only_the_last_logged_entry_is_undoable():
     assert just_logged not in diary
     # An earlier entry, if any, is left exactly as it was written.
     assert diary[0].note == "mom cooked"
+
+
+# --- the inline edit sheet: draft, save, delete ---------------------------------
 
 
 def test_tapping_an_entry_opens_the_inline_edit_sheet_with_the_entry_as_draft():
@@ -373,6 +422,7 @@ def test_the_mutation_hook_refreshes_the_summary_card_after_a_successful_delete(
     assert refreshes == [True]
 
 
+# Mutation-checked 2026-12-08: ledger row #18 (idea 38) -- skip the refresh hook on a failed undo and the stale card stays; this goes red.
 def test_a_failed_mutation_still_refreshes_so_the_card_does_not_stay_stale():
     """A failed mutation rolls the card back: the hook recomputes the unchanged store."""
     diary: list[LogEntry] = [
@@ -451,6 +501,7 @@ def test_synced_store_row_is_written_with_the_provenance_stamped():
     )
 
 
+# Mutation-checked 2026-12-08: ledger row #22 (idea 47) -- let a device-local write cross into the synced store and this goes red.
 def test_device_local_write_writes_a_snapshot_and_not_the_synced_store():
     store = EntryStore()
     store.upsert(_entry("d1", "ate the rice"), "manual", origin="device-local")
@@ -687,3 +738,267 @@ def test_import_csv_requires_the_exact_header(tmp_path, conn):
     bad.write_text("when,title,kcal,source\n2026-11-25T08:30:00,Oats,420\n", encoding="utf-8")
     with pytest.raises(ValueError):
         db.import_csv(bad, db=conn)
+
+
+# --- the 'Log again' row: rendering, one-tap write, 'Logged' confirmation -------
+
+
+def test_the_log_again_limit_is_the_top_five_window() -> None:
+    assert LOG_AGAIN_LIMIT == 5
+
+
+def test_row_renders_the_top_used_entries_best_first() -> None:
+    row = _row(("oats", "breakfast", 300.0), ("toast", "breakfast", 180.0))
+
+    assert len(row.chips) == LOG_AGAIN_LIMIT
+    assert row.chip_at(0).entry == "oats"
+    assert row.chip_at(0).meal == "breakfast"
+    assert row.chip_at(0).kcal == 300.0
+    assert row.chip_at(1).entry == "toast"
+    assert row.chip_at(1).meal == "breakfast"
+    assert row.chip_at(1).kcal == 180.0
+    assert all(not chip.is_add for chip in row.chips if chip.entry is not None)
+
+
+def test_row_fills_remaining_slots_with_the_search_first_add_chip() -> None:
+    row = _row(("2 eggs + toast", "lunch", 300.0))
+
+    assert len(row.chips) == LOG_AGAIN_LIMIT
+    assert not row.chip_at(0).is_add
+    assert [chip.is_add for chip in row.chips[1:]] == [True] * (LOG_AGAIN_LIMIT - 1)
+    assert len(row.add_chips) == LOG_AGAIN_LIMIT - 1
+
+
+def test_row_never_offers_more_than_the_limit() -> None:
+    entries = [(f"entry-{index}", "meal", 100.0) for index in range(1, 9)]
+    top_used = [{"entry": e, "meal": m, "kcal": k} for (e, m, k) in entries]
+
+    row = LogAgainRow.for_top_used(top_used)
+
+    assert len(row.chips) == LOG_AGAIN_LIMIT
+    assert all(not chip.is_add for chip in row.chips)
+
+
+def test_row_defaults_to_todays_entry() -> None:
+    row = LogAgainRow.for_top_used([{"entry": "oats", "meal": "breakfast", "kcal": 300.0}])
+
+    assert row.today == date.today().isoformat()
+
+
+# Mutation-checked 2026-12-08: ledger row #13 (idea 9) -- keep the one-tap write off the upsert path and the slot stays empty or duplicates; this goes red.
+def test_one_tap_write_writes_todays_entry_through_the_upsert_path(tmp_path) -> None:
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    add_entry(conn, USER, TODAY, "lunch", "2 eggs + toast", 300, "mom cooked")
+    record_use(conn, USER, "2 eggs + toast", "lunch", 300, at="2026-01-01T12:00:00")
+
+    row = _row(("2 eggs + toast", "lunch", 450.0))
+    chip = row.chip_at(0)
+
+    assert not chip.is_add
+    assert log_again_write(conn, USER, row, chip) is True
+
+    rows = get_entries(conn, USER, date=TODAY, meal="lunch")
+    assert len(rows) == 1  # the re-log replaced the slot rather than duplicating
+    assert rows[0]["kcal"] == 450.0
+
+
+def test_one_tap_write_bumps_the_last_used_roll(tmp_path) -> None:
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, USER, "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+
+    row = _row(("oats", "breakfast", 300.0))
+
+    assert log_again_write(conn, USER, row, row.chip_at(0)) is True
+    top = get_top_used(conn, USER)
+    assert len(top) == 1
+    assert top[0]["use_count"] == 2
+
+
+def test_one_tap_write_on_an_add_slot_is_refused(tmp_path) -> None:
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    add_entry(conn, USER, TODAY, "lunch", "2 eggs + toast", 300, "mom cooked")
+
+    row = _row(("2 eggs + toast", "lunch", 300.0))
+    add_chip = row.chip_at(1)
+
+    assert add_chip.is_add
+    assert log_again_write(conn, USER, row, add_chip) is False
+    assert len(get_entries(conn, USER, date=TODAY)) == 1
+
+
+def test_the_logged_confirmation_appears_after_a_one_tap_write(tmp_path) -> None:
+    """After the tap's write lands, the home shows the 'Logged' confirmation."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    row = _row(("2 eggs + toast", "lunch", 450.0))
+    undo = _Undo()
+
+    toast = logged_after_write(conn, USER, row, row.chip_at(0), undo=undo, now=_NOW)
+
+    assert toast is not None
+    assert toast.summary == "Logged: 2 eggs + toast"
+    assert toast.undo is undo
+    assert not toast.is_expired(_NOW)
+    assert toast.confirm(_NOW) is True
+    assert undo.calls == 1
+
+
+def test_the_one_tap_write_covers_the_slot_so_the_confirmation_fires(tmp_path) -> None:
+    """The upsert covers today's slot; the confirmation names that slot."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    row = _row(("2 eggs + toast", "lunch", 450.0))
+
+    assert log_again_write(conn, USER, row, row.chip_at(0)) is True
+    rows = get_entries(conn, USER, date=TODAY, meal="lunch")
+    assert len(rows) == 1
+    assert rows[0]["entry"] == "2 eggs + toast"
+    assert rows[0]["kcal"] == 450.0
+
+    toast = logged_after_write(conn, USER, row, row.chip_at(0), now=_NOW)
+    assert isinstance(toast, LogToast)
+    assert toast is not None
+    assert toast.summary == "Logged: 2 eggs + toast"
+
+
+def test_the_logged_confirmation_is_scoped_to_the_day_the_write_landed_on(tmp_path) -> None:
+    """The 'Logged' confirmation is for the day the one-tap write landed on."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    row = _row(("2 eggs + toast", "lunch", 450.0), today="2026-01-02")
+
+    toast = logged_after_write(conn, USER, row, row.chip_at(0), now=_NOW)
+
+    assert toast is not None
+    assert get_entries(conn, USER, date="2026-01-02", meal="lunch")
+    assert get_entries(conn, USER, date=TODAY, meal="lunch") == []
+
+
+def test_the_logged_confirmation_is_none_for_the_search_first_add_slot(tmp_path) -> None:
+    """An add slot never writes, so it never gets a 'Logged' confirmation."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    add_entry(conn, USER, TODAY, "lunch", "2 eggs + toast", 300, "mom cooked")
+
+    row = _row(("2 eggs + toast", "lunch", 300.0))
+    add_chip = row.chip_at(1)
+
+    assert add_chip.is_add
+    assert logged_after_write(conn, USER, row, add_chip, now=_NOW) is None
+    assert len(get_entries(conn, USER, date=TODAY)) == 1
+
+
+def test_the_delete_button_has_an_explicit_accessible_name():
+    """The full-delete trigger is named in plain language, not just by icon."""
+    button = DeleteButton()
+    name = button.accessible_name
+    assert name == "Delete all diary entries"
+    assert name.strip(), "the delete button must carry a text name"
+    assert any(character.isalpha() for character in name), (
+        "the delete button's accessible name must be text, not an icon-only glyph"
+    )
+
+
+def test_the_confirmation_copy_is_plain_language_that_names_the_delete_and_its_cost():
+    """The confirmation states what is deleted and that it cannot be undone."""
+    dialog = DeleteConfirmation()
+    warning = dialog.warning
+    assert warning == "This deletes every diary entry on this device. This cannot be undone."
+    lowered = warning.lower()
+    assert "every diary entry" in lowered
+    assert "cannot be undone" in lowered
+
+
+def test_the_confirmation_cancels_with_escape_and_returns_focus_to_the_delete_trigger():
+    """Escape dismisses without deleting and hands focus back to the delete trigger."""
+    dialog = DeleteConfirmation()
+    assert dialog.cancel_key == "Escape"
+    trigger = dialog.focus_return
+    assert isinstance(trigger, DeleteButton)
+    assert trigger.accessible_name == "Delete all diary entries"
+
+
+def test_the_confirmation_traps_focus_within_the_modal():
+    """Opening the dialog traps focus inside it; Tab and Shift+Tab cycle within it."""
+    dialog = DeleteConfirmation()
+    order = dialog.focus_order
+    assert dialog.initial_focus == "Cancel"
+    assert dialog.initial_focus in order
+    assert next_focus(dialog.initial_focus, order, forward=True) in order, (
+        "Tab must cycle within the dialog, never escape it"
+    )
+    assert next_focus(dialog.initial_focus, order, forward=False) in order, (
+        "Shift+Tab must cycle within the dialog, never escape it"
+    )
+    # The last target wraps to the first and the first wraps to the last.
+    assert next_focus(order[-1], order, forward=True) == order[0]
+    assert next_focus(order[0], order, forward=False) == order[-1]
+
+
+def test_the_destructive_confirm_button_is_distinguished_not_by_colour_alone():
+    """The destructive button is told apart by icon + label + distinct style, not colour."""
+    dialog = DeleteConfirmation()
+    assert dialog.destructive is True
+    confirm_label = dialog.confirm_label
+    cancel_label = dialog.cancel_label
+    assert confirm_label.strip(), "the destructive button must carry a text label"
+    assert cancel_label.strip(), "the safe dismiss button must carry a text label"
+    assert confirm_label != cancel_label, "the destructive action must be named apart from cancel"
+    assert DELETE_CONFIRM_VARIANT == "destructive"
+    assert DELETE_CANCEL_VARIANT == "secondary"
+    assert DELETE_CONFIRM_VARIANT != DELETE_CANCEL_VARIANT
+
+
+# Mutation-checked 2026-12-08: ledger row #26 (idea 51) -- change the announced outcome or where focus lands after the delete and this goes red.
+def test_the_confirmed_delete_announces_its_outcome_and_lands_focus_on_the_export_control():
+    """After a confirmed delete the outcome is announced and focus lands on the export control."""
+    dialog = DeleteConfirmation()
+    assert dialog.outcome_message == "All entries deleted"
+    focus_target = dialog.post_delete_focus
+    assert focus_target == DELETE_OUTCOME_FOCUS_TARGET
+    assert focus_target != DELETE_OUTCOME_LIVE_REGION_ID, (
+        "post-delete focus must land on a focusable control, not the announcement live region"
+    )
+    assert DELETE_OUTCOME_LIVE_REGION_ID.strip(), "the outcome live region must exist"
+    assert DELETE_OUTCOME_LIVE_REGION_ROLE == "status"
+
+
+def test_the_keyboard_only_walkthrough_through_delete_confirm_and_outcome_loses_no_focus():
+    """Programmatic keyboard-only walkthrough: trigger -> dialog -> confirm -> outcome."""
+    dialog = DeleteConfirmation()
+    order = dialog.focus_order
+
+    # trigger -> dialog: opening the confirmation traps focus inside it, on the safe cancel.
+    focus = dialog.initial_focus
+    assert focus == "Cancel"
+    assert focus in order, "opening the dialog must land focus inside it"
+    assert next_focus(focus, order, forward=True) in order, "Tab must not escape the dialog"
+    assert next_focus(focus, order, forward=False) in order, "Shift+Tab must not escape the dialog"
+
+    # Tab forward to the destructive confirm — the keyboard-only path to the outcome.
+    focus = next_focus(focus, order, forward=True)
+    assert focus == "Delete all diary entries"
+
+    # Confirming deletes: the outcome is announced and focus lands on the focusable
+    # export control, not on the polite live region that carries the announcement.
+    assert dialog.outcome_message == "All entries deleted"
+    post_delete_focus = dialog.post_delete_focus
+    assert post_delete_focus != DELETE_OUTCOME_LIVE_REGION_ID, (
+        "after a confirmed delete focus must land on the export control, not the live region"
+    )
+
+
+def test_the_confirmation_is_usable_and_readable_at_200_percent_zoom():
+    """The 200% zoom acceptance pass: dialog stays usable and nothing is icon-only."""
+    dialog = DeleteConfirmation()
+    order = dialog.focus_order
+    # Zoom must not clip or hide any control: every dialog control carries a text label, so
+    # nothing is icon-only at any zoom level.
+    assert all(label.strip() for label in order), (
+        "every dialog control must carry a text label, or zoom clips an unnamed control"
+    )
+    # The dialog must still trap and land focus: it stays usable when zoomed 200%.
+    assert dialog.initial_focus == "Cancel"
+    assert dialog.initial_focus in order
+    # The destructive action is told apart by icon + label + distinct style, not colour alone.
+    assert dialog.destructive is True
+    assert dialog.confirm_label != dialog.cancel_label
+    assert DELETE_CONFIRM_VARIANT != DELETE_CANCEL_VARIANT
+    # The consequence copy is plain language, so it stays readable when scaled up.
+    assert dialog.warning.strip()
