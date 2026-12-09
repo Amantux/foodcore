@@ -54,6 +54,7 @@ def test_import_csv_writes_only_imported_rows_and_counts_them(tmp_path):
     assert [row["kcal"] for row in rows] == [300.0, 500.0]
 
 
+# Mutation-checked 2026-12-08: ledger row #12 (idea 8) -- stop absorbing the slot collision and the second import writes duplicates; this goes red.
 def test_importing_the_same_csv_twice_is_a_safe_noop(tmp_path):
     """Re-importing must not duplicate or write a source outside the vocabulary."""
     csv_path = write_csv(
