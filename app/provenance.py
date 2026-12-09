@@ -111,6 +111,28 @@ def _reject_control_characters(value: str, field: str) -> None:
 
 @dataclass(frozen=True)
 class Provenance:
+    """Where a value came from, how it was established, and how far to trust it.
+
+    The fields split into two kinds, and the split is the contract:
+
+    * **Closed vocabularies.** ``source``, ``method`` and ``license`` accept
+      only values from ``SOURCES``, ``METHODS`` and ``LICENSES``. Construction
+      fails loudly (:class:`VocabularyError`) on anything else, so a typo can
+      never masquerade as real provenance in a stored record.
+    * **Identifiers, never free text.** ``source_id`` and ``version`` name the
+      record or rule that produced the value — dataset ids, rule ids, ruleset
+      versions — and must never carry caller-supplied free text: only
+      controlled vocabulary and digests. They are bounded to
+      ``MAX_PROVENANCE_FIELD_LEN`` characters and reject control characters.
+      Where a user can name something, the name is digested rather than
+      persisted verbatim in a version: the terms of a custom exclusion become
+      a short sha256 in the derived ruleset version
+      (``app/rules/rulesets.py``), so a stored verdict names the customisation
+      it was produced under without persisting what the user typed. The terms
+      themselves surface only in returned results — verdict labels and
+      evidence — never in the version string that travels with the record.
+    """
+
     source: str       # "usda" | "off" | "foodon" | "internal"
     source_id: str    # FDC id, GTIN, rule id — empty for internal defaults
     retrieved: str    # ISO-8601 date of the dataset snapshot

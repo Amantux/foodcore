@@ -4,6 +4,10 @@ The check for this contract is deliberately small: the module must expose the
 Entry schema, the closed provenance vocabulary and the contract version, the
 schema must accept a minimal sample entry and refuse one outside the vocabulary,
 and every writer and reader must round-trip that entry through the same schema.
+
+The versioned entry contract checked below is the shape the store validates
+against, and its rejections are written to fail loudly: each malformed entry
+must raise, so a guard that quietly accepts would not be caught by accident.
 """
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -21,8 +25,15 @@ from foodcore.diary import (
     PROVENANCE_VOCABULARY,
     UndoSnapshot,
 )
-from foodcore.diary.contract import validate_provenance
-from foodcore.provenance import VocabularyError
+from foodcore.diary.contract import (
+    ENTRY_CONTRACT_VERSION,
+    ENTRY_CONTRACT_VERSIONS,
+    EntryContractError,
+    UnknownEntryVersion,
+    validate_entry,
+    validate_provenance,
+)
+from foodcore.provenance import Provenance, VocabularyError
 
 
 #: The minimal sample entry a valid diary entry is checked against.
@@ -274,15 +285,30 @@ def _diary_source_files() -> list[Path]:
     )
 
 
+# Mutation-checked 2026-12-08: ledger row #21 (idea 46) -- hand-write one entry key outside the contract module and this goes red.
 def test_no_module_outside_the_contract_builds_an_entry_dict_by_hand() -> None:
     """Grep the diary sources: nothing but the contract may hand-write the entry
-    shape, so no module can build an Entry dict by hand and drift from it."""
+    shape, so no module can build an Entry dict by hand and drift from it.
+
+    Two modules are exempt, each because it owns a different shape, not a second
+    writer of this one: the private persistence layer names its stored row's own
+    fields (its axis is
+    :data:`foodcore.diary.persistence.DIARY_SCHEMA_VERSION`), and the store
+    facade's single ``created_at`` keyword stamps a validated timestamp onto
+    that row. Neither hand-builds the contract's entry shape.
+    """
     contract_path = (Path(foodcore.__file__).parent / "diary" / "contract.py").resolve()
+    diary_dir = Path(foodcore.__file__).parent / "diary"
+    exempt = {
+        (diary_dir / "persistence.py").resolve(),
+        (diary_dir / "store.py").resolve(),
+    }
 
     hand_built = [
         str(path)
         for path in _diary_source_files()
         if path.resolve() != contract_path
+        and path.resolve() not in exempt
         and any(marker in path.read_text(encoding="utf-8") for marker in ENTRY_KEY_MARKERS)
     ]
 
@@ -343,3 +369,132 @@ def test_the_undo_snapshot_refuses_an_entry_outside_the_contract() -> None:
 
     with pytest.raises(VocabularyError):
         UndoSnapshot.from_dict(payload)
+
+
+# --- the versioned entry contract the store validates against ----------------
+
+
+def make_entry(**overrides):
+    """A version-1 diary entry, with one level of overrides merged where given."""
+    entry = {
+        "version": ENTRY_CONTRACT_VERSION,
+        "id": None,
+        "timestamp": "2026-12-02T12:00:00+00:00",
+        "payload": {"food_key": "usda:168893", "measure": "cup", "grams": 125.0, "note": ""},
+        "provenance": {
+            "source": "usda",
+            "source_id": "168893",
+            "retrieved": "2025-04-01",
+            "method": "measured",
+            "version": "convert/1",
+            "confidence": 0.95,
+            "license": "CC0-1.0",
+        },
+    }
+    for key, value in overrides.items():
+        entry[key] = value
+    return entry
+
+
+def _without(entry: dict, key: str) -> dict:
+    stripped = dict(entry)
+    del stripped[key]
+    return stripped
+
+
+# --- the happy path ---------------------------------------------------------
+
+
+def test_valid_entry_is_accepted_and_canonicalised():
+    validated = validate_entry(make_entry())
+    assert validated["version"] == ENTRY_CONTRACT_VERSION
+    assert validated["id"] is None
+    assert validated["timestamp"] == "2026-12-02T12:00:00+00:00"
+    assert validated["payload"] == {
+        "food_key": "usda:168893",
+        "measure": "cup",
+        "grams": 125.0,
+        "note": "",
+    }
+    assert validated["provenance"]["source"] == "usda"
+    assert validated["provenance"]["source_id"] == "168893"
+
+
+def test_valid_entry_defaults_the_optional_payload_fields():
+    validated = validate_entry(make_entry(payload={"food_key": "usda:168893", "grams": 125.0}))
+    assert validated["payload"]["measure"] == ""
+    assert validated["payload"]["note"] == ""
+
+
+def test_valid_entry_accepts_a_provenance_object():
+    entry = make_entry()
+    entry["provenance"] = Provenance(
+        source="usda",
+        source_id="168893",
+        retrieved="2025-04-01",
+        method="measured",
+        version="convert/1",
+        confidence=0.95,
+        license="CC0-1.0",
+    )
+    validated = validate_entry(entry)
+    assert validated["provenance"]["source"] == "usda"
+    assert validated["provenance"]["confidence"] == 0.95
+
+
+# --- the version axis --------------------------------------------------------
+
+
+@pytest.mark.parametrize("version", [0, 2, 99])
+def test_unknown_entry_version_is_rejected(version):
+    with pytest.raises(UnknownEntryVersion):
+        validate_entry(make_entry(version=version))
+
+
+def test_the_current_contract_version_is_the_known_one():
+    assert ENTRY_CONTRACT_VERSION in ENTRY_CONTRACT_VERSIONS
+    assert ENTRY_CONTRACT_VERSION == 1
+
+
+def test_an_unknown_version_is_still_an_entry_contract_error():
+    with pytest.raises(EntryContractError):
+        validate_entry(make_entry(version=7))
+
+
+# --- the shape axis ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "not-a-mapping",
+        ["not", "a", "mapping"],
+        make_entry(version="1"),
+        make_entry(id="abc"),
+        make_entry(timestamp="yesterday"),
+        make_entry(payload="usda:168893"),
+        make_entry(payload={"food_key": ""}),
+        make_entry(payload={"food_key": "usda:168893", "grams": 0}),
+        make_entry(
+            provenance={
+                "source": "USDA",
+                "source_id": "168893",
+                "retrieved": "2025-04-01",
+                "method": "measured",
+                "version": "convert/1",
+                "confidence": 0.95,
+                "license": "CC0-1.0",
+            }
+        ),
+    ],
+)
+def test_malformed_entry_is_rejected(entry):
+    with pytest.raises(EntryContractError):
+        validate_entry(entry)
+
+
+def test_missing_required_fields_are_malformed():
+    base = make_entry()
+    for key in ("version", "id", "timestamp", "payload", "provenance"):
+        with pytest.raises(EntryContractError):
+            validate_entry(_without(base, key))

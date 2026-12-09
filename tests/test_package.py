@@ -108,6 +108,12 @@ def test_public_surface_is_small_and_explicit():
         "Dataset", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
         "load_dataset", "build_dataset",
         "__version__", "RULE_EPOCH", "DATASET_SCHEMA_VERSION", "rule_version",
+        # the export-token host contract (README: "Export tokens")
+        "verify_export_token", "TokenStore", "TokenStoreError",
+        "full_delete", "FullDeleteReceipt", "token_fingerprint",
+        "ExportTokenError", "MalformedTokenError",
+        "OK", "EXPIRED", "INVALID", "REVOKED",
+        "redact_secrets", "REDACTED",
     }
 
 
@@ -240,3 +246,15 @@ def test_the_declared_version_matches_the_build_metadata():
     # checkout there is no metadata, and the sentinel says so rather than
     # inventing a number.
     assert foodcore.__version__ in (declared, "0.0.0+source")
+
+
+def test_the_release_checklist_is_the_single_source_of_truth_for_the_three_gates():
+    """MUTATION GUARD for PR #20 (idea 42): the release checklist is the process
+    gate for the diary's undo / re-log surface. The gates are owner-attested,
+    not CI-enforced -- delete or gut the document and this goes red.
+    """
+    text = (PKG_DIR.parent / "docs" / "release-checklist.md").read_text(encoding="utf-8")
+    assert "single source of truth" in text
+    assert "owner-attested, not CI-enforced" in text
+    for gate in ("Gate (a)", "Gate (b)", "Gate (c)"):
+        assert gate in text, "the checklist no longer names %s" % gate
