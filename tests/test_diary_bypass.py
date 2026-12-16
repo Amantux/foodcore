@@ -28,31 +28,30 @@ import pathlib
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-#: The private diary persistence module, under both spellings its source
-#: layout and its installed name give it.
+#: The private diary persistence module. Source layout and installed name
+#: agree on a single spelling: ``foodcore.diary.persistence``.
 _PRIVATE_MODULE_ALIASES = (
-    "app.diary.persistence",
     "foodcore.diary.persistence",
 )
 
-_PRIVATE_LAYER = REPO_ROOT / "app" / "diary" / "persistence.py"
-_STORE_FACADE = REPO_ROOT / "app" / "diary" / "store.py"
-_DATASET_STORE = REPO_ROOT / "app" / "datasets.py"
+_PRIVATE_LAYER = REPO_ROOT / "foodcore" / "diary" / "persistence.py"
+_STORE_FACADE = REPO_ROOT / "foodcore" / "diary" / "store.py"
+_DATASET_STORE = REPO_ROOT / "foodcore" / "datasets.py"
 
 # The base's store-owning modules. The guard was written when the only SQLite
 # user outside the diary was the reference-data storage; the base has since
 # grown its own stores. Each of these opens the database it owns (or the one
 # an operator points it at), and none of them is a caller of the private
 # diary-entry layer -- they are store owners, not bypassers.
-_HOST_STORE = REPO_ROOT / "app" / "store.py"
-_CLI = REPO_ROOT / "app" / "cli.py"
-_PURGE_SWEEP = REPO_ROOT / "app" / "purge.py"
-_CSV_IMPORTER = REPO_ROOT / "app" / "importer.py"
-_EXPORT_WRITER = REPO_ROOT / "app" / "diary_export.py"
-_HOUSEHOLD_LOG = REPO_ROOT / "app" / "diary" / "db.py"
-_SEAM = REPO_ROOT / "app" / "diary" / "seam.py"
-_TOKEN_STORE = REPO_ROOT / "app" / "token_store.py"
-_DIARY_UI = REPO_ROOT / "app" / "diary" / "ui.py"
+_HOST_STORE = REPO_ROOT / "foodcore" / "store.py"
+_CLI = REPO_ROOT / "foodcore" / "cli.py"
+_PURGE_SWEEP = REPO_ROOT / "foodcore" / "purge.py"
+_CSV_IMPORTER = REPO_ROOT / "foodcore" / "importer.py"
+_EXPORT_WRITER = REPO_ROOT / "foodcore" / "diary_export.py"
+_HOUSEHOLD_LOG = REPO_ROOT / "foodcore" / "diary" / "db.py"
+_SEAM = REPO_ROOT / "foodcore" / "diary" / "seam.py"
+_TOKEN_STORE = REPO_ROOT / "foodcore" / "token_store.py"
+_DIARY_UI = REPO_ROOT / "foodcore" / "diary" / "ui.py"
 
 #: The files the bypass guard does not apply to, with why.
 _EXEMPTIONS = (
@@ -81,9 +80,10 @@ _BUILD_ARTEFACT_PARTS = ("build", "dist")
 def _module_of(path: pathlib.Path) -> tuple[str, str]:
     """The (module, package) dotted names a file under the repo root belongs to.
 
-    ``app/diary/store.py`` belongs to module ``app.diary.store`` and package
-    ``app.diary``; that is what makes a relative ``.persistence`` import
-    resolvable to the private module without the file having to spell it.
+    ``foodcore/diary/store.py`` belongs to module ``foodcore.diary.store``
+    and package ``foodcore.diary``; that is what makes a relative
+    ``.persistence`` import resolvable to the private module without the
+    file having to spell it.
     """
     parts = path.relative_to(REPO_ROOT).with_suffix("").parts
     module = ".".join(parts)

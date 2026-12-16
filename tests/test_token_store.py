@@ -315,18 +315,12 @@ def test_state_persists_across_processes(tmp_path):
     token = mint(store, "nonce-process")
 
     script = tmp_path / "verify_in_another_process.py"
-    # The same registration the test conftest does: the package directory
-    # is `app/` but the package is `foodcore`, and the subprocess must
-    # import it exactly the way a host app does.
+    # The same setup the root conftest does: the checkout root goes on
+    # sys.path, and the subprocess imports `foodcore` by its one name —
+    # exactly the way a host app imports the installed distribution.
     script.write_text(
-        "import importlib.util, pathlib, sys\n"
-        "pkg_dir = pathlib.Path(sys.argv[1]) / 'app'\n"
-        "spec = importlib.util.spec_from_file_location(\n"
-        "    'foodcore', pkg_dir / '__init__.py',\n"
-        "    submodule_search_locations=[str(pkg_dir)])\n"
-        "module = importlib.util.module_from_spec(spec)\n"
-        "sys.modules['foodcore'] = module\n"
-        "spec.loader.exec_module(module)\n"
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
         "from foodcore.token_store import TokenStore\n"
         "store = TokenStore(sys.argv[2])\n"
         "print(store.verify(sys.argv[3], sys.argv[4], float(sys.argv[5]),\n"

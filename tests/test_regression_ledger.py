@@ -12,7 +12,7 @@ pytest command):
     as part of the fix, not as a follow-up.
 
 The DATA section below mirrors the rules-as-data idiom of
-``app/rules/allergens_v1.py``: module-level constants, no logic. The
+``foodcore/rules/allergens_v1.py``: module-level constants, no logic. The
 ENFORCEMENT section resolves every repo-side guard at collection time, so a
 renamed or deleted guard fails collection of this module loudly instead of
 silently skipping its row.

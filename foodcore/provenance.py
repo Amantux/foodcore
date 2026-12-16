@@ -127,7 +127,7 @@ class Provenance:
       Where a user can name something, the name is digested rather than
       persisted verbatim in a version: the terms of a custom exclusion become
       a short sha256 in the derived ruleset version
-      (``app/rules/rulesets.py``), so a stored verdict names the customisation
+      (``foodcore/rules/rulesets.py``), so a stored verdict names the customisation
       it was produced under without persisting what the user typed. The terms
       themselves surface only in returned results — verdict labels and
       evidence — never in the version string that travels with the record.

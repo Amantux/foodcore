@@ -327,7 +327,7 @@ def test_the_bulk_dataset_is_not_committed():
     # The bundled JSON is tiny on purpose; a committed USDA export would be
     # tens of megabytes of third-party data in the host app's repository.
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    bundled = os.path.join(here, "app", "data", "bundled.json")
+    bundled = os.path.join(here, "foodcore", "data", "bundled.json")
 
     assert os.path.getsize(bundled) < 16 * 1024
 

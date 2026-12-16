@@ -54,6 +54,35 @@ jobs:
           python -m venv /tmp/v
           /tmp/v/bin/pip install --quiet .
 
+      - name: Assert the wheel carries foodcore/ and no app/
+        run: |
+          /tmp/v/bin/python -m pip wheel --no-deps . -w /tmp/wheel
+          /tmp/v/bin/python - <<'PY'
+          import glob, os, zipfile
+
+          wheels = glob.glob("/tmp/wheel/*.whl")
+          assert len(wheels) == 1, f"expected one wheel in /tmp/wheel, got {wheels}"
+          names = set(zipfile.ZipFile(wheels[0]).namelist())
+
+          # The package's data files, discovered by the same globs
+          # pyproject.toml declares under [tool.setuptools.package-data]:
+          # foodcore/data/*.json and *.sqlite.gz. Whatever matches there
+          # must ship in the wheel — a pyproject edit that drops a glob
+          # would otherwise only surface at import time in a host app.
+          data = {
+              "foodcore/data/" + os.path.basename(p)
+              for pat in ("foodcore/data/*.json", "foodcore/data/*.sqlite.gz")
+              for p in glob.glob(pat)
+          }
+          assert data, "no data files found under foodcore/data to check"
+
+          missing = sorted({"foodcore/__init__.py", *data} - names)
+          stray = sorted(n for n in names if n.startswith("app/"))
+          assert not missing, f"{wheels[0]} is missing required entries: {missing}"
+          assert not stray, f"{wheels[0]} still carries app/ entries: {stray}"
+          print(f"{wheels[0]}: foodcore/ data shipped, no app/ entries, {len(names)} total")
+          PY
+
       - name: Assert zero runtime dependencies
         run: |
           # Anything beyond pip/setuptools/wheel means a dependency crept in.

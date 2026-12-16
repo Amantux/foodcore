@@ -6,7 +6,7 @@ until the fuzzer card lands.
 
 ## The seam this mirrors (traced against this checkout, HEAD 111f24a)
 
-``foodcore.diary`` (``app/diary.py``) is NOT a persistent store with a history
+``foodcore.diary`` (``foodcore/diary/``) is NOT a persistent store with a history
 stack. It is the diary's transient toast + inline edit sheet:
 
 - ``LogEntry`` -- the entry: day, meal slot, kcal, optional note.

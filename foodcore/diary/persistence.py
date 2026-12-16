@@ -1,7 +1,7 @@
 """The private diary persistence layer.
 
 Owns the SQLite file and the schema behind :class:`Entry`. Nothing outside the
-``app/diary`` package imports this module — the public surface is the store
+``foodcore/diary`` package imports this module — the public surface is the store
 facade that lands with the diary's versioned entry contract, and it decides what
 a diary entry *is*. This module only knows how to store one kind of thing, which
 is the same "one thing, one loader" rule ``datasets.py`` applies to the

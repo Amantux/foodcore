@@ -7,12 +7,15 @@ import ast
 import os
 import re
 import pathlib
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
 import foodcore
 
-PKG_DIR = pathlib.Path(__file__).resolve().parent.parent / "app"
+PKG_DIR = pathlib.Path(__file__).resolve().parent.parent / "foodcore"
 
 #: Anything in here would make the package non-installable into a host app, or
 #: would tie it to one of them.
@@ -188,13 +191,114 @@ def test_the_package_is_imported_as_foodcore_not_app():
     assert foodcore.Provenance.__module__ == "foodcore.provenance"
 
 
+def test_a_hosts_own_app_package_cannot_produce_a_second_provenance(tmp_path):
+    """MUTATION GUARD for the app/ -> foodcore/ rename.
+
+    The source directory used to be app/, and the root conftest registered it
+    under the name foodcore. If that arrangement ever returns — an app/
+    directory reappears, or a shim re-registers the package under 'app' —
+    then in a host process ``import app`` can resolve to foodcore's code,
+    every module loads twice, and the process ends up with two incompatible
+    Provenance classes.
+
+    The test above checks the same invariant in-process, but the test
+    environment has no host app on the path, so it cannot show what happens
+    when one is importable. This test supplies the host: a stub top-level app
+    package with its own Provenance, ahead of the checkout on the interpreter
+    path. The scenario runs in a SUBPROCESS because a stub on the test
+    process's own sys.path would leak into every other test — and a host
+    scenario is a fresh interpreter anyway. In the child:
+
+    * no sys.modules key is 'app' or starts with 'app.' — foodcore never
+      registers under the host's name;
+    * foodcore.provenance.Provenance exists;
+    * every class named Provenance anywhere in sys.modules has
+      __module__ == 'foodcore.provenance' — foodcore's is the only one.
+    """
+    host = tmp_path / "host"
+    (host / "app").mkdir(parents=True)
+    (host / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (host / "app" / "provenance.py").write_text(
+        textwrap.dedent("""\
+            class Provenance:
+                host_marker = True
+        """),
+        encoding="utf-8",
+    )
+
+    script = tmp_path / "import_foodcore_with_host_app.py"
+    script.write_text(
+        textwrap.dedent("""\
+            import importlib.util
+            import sys
+
+            # Without a host on the path the scenario proves nothing, so
+            # prove the stub is importable before proving anything about it.
+            assert importlib.util.find_spec("app") is not None, (
+                "the stub host app is not on the interpreter path"
+            )
+
+            import foodcore
+            from foodcore import provenance
+
+            # (a) foodcore never registers under the host's name.
+            strays = sorted(
+                name for name in sys.modules
+                if name == "app" or name.startswith("app.")
+            )
+            assert not strays, (
+                "foodcore registered modules under the host's name: "
+                f"{strays}"
+            )
+
+            # (b) foodcore's own Provenance exists.
+            assert hasattr(provenance, "Provenance"), (
+                "foodcore.provenance.Provenance is missing"
+            )
+
+            # (c) foodcore's is the only Provenance class in the process.
+            provenances = set()
+            for module in list(sys.modules.values()):
+                if module is None:
+                    continue
+                for value in list(vars(module).values()):
+                    if isinstance(value, type) and value.__name__ == "Provenance":
+                        provenances.add(value)
+            strays = sorted(
+                f"{cls.__module__}.{cls.__qualname__}"
+                for cls in provenances
+                if cls.__module__ != "foodcore.provenance"
+            )
+            assert not strays, (
+                f"a second Provenance class is in the process: {strays}"
+            )
+        """),
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    # The stub goes first: in a host process 'app' resolves to the host's
+    # own package, ahead of anything else on the path.
+    env["PYTHONPATH"] = os.pathsep.join([str(host), str(PKG_DIR.parent)])
+
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_no_service_artefacts_remain():
     # foodcore was briefly built as a Home Assistant add-on. A half-deleted
     # service in the tree is a trap for the next reader.
     root = PKG_DIR.parent
     for stale in ("config.yaml", "Dockerfile", "run.sh", "apparmor.txt",
-                  "ha_discovery.py", "alembic.ini", "migrations", "app/api",
-                  "app/models", "app/extensions.py", "app/settings.py"):
+                  "ha_discovery.py", "alembic.ini", "migrations",
+                  "foodcore/api", "foodcore/models", "foodcore/extensions.py",
+                  "foodcore/settings.py"):
         assert not os.path.exists(root / stale), stale
 
 

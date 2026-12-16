@@ -29,13 +29,8 @@ foodcore = "foodcore.cli:main"
 test = "pytest:main"
 
 [tool.setuptools]
-# The source directory is named `app/` for historical reasons but the package is
-# installed — and must always be imported — as `foodcore`. The host apps both
-# have their own top-level `app` package, so installing under that name would
-# collide with them immediately.
-package-dir = { foodcore = "app" }
-# Listed explicitly rather than auto-discovered: with a remapped package dir,
-# discovery would also offer `tests` as a top-level package.
+# Listed explicitly rather than auto-discovered: discovery would also offer
+# `tests` as a top-level package.
 # NOTE: every subpackage must be listed. A missing entry does NOT fail the
 # build or the checkout test suite — the source tree still has the directory —
 # it only fails at `import foodcore.<missing>` from an INSTALLED wheel. That is

@@ -36,10 +36,9 @@ Public surface (everything else is private)::
     )
     from foodcore import convert, nutrition, allergens, dietary  # the engines
 
-**Import it as ``foodcore``, never as ``app``.** The directory is named ``app``
-for historical reasons and is installed under the name ``foodcore``; importing
-both names would load the module twice and give you two incompatible copies of
-``Provenance``. See ``README.md``.
+**One name: ``foodcore``.** The source directory, the distribution, and the
+import name are the same, so there is no second name under which a host could
+load a competing copy of ``Provenance``. See ``README.md``.
 """
 from __future__ import annotations
 
