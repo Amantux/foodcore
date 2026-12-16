@@ -102,7 +102,8 @@ def test_public_surface_is_small_and_explicit():
     # The README is the integration contract; __all__ is its machine-readable
     # half. Growing it is a deliberate act, not a side effect.
     assert set(foodcore.__all__) == {
-        "Provenance", "Resolved", "Unresolved", "Outcome", "VocabularyError",
+        "Provenance", "Resolved", "Unresolved", "ReaskOption", "Outcome",
+        "VocabularyError",
         "SOURCES", "METHODS", "LICENSES",
         "SourceRecord",
         "Dataset", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
@@ -120,6 +121,15 @@ def test_public_surface_is_small_and_explicit():
 def test_everything_in_all_actually_exists():
     for name in foodcore.__all__:
         assert hasattr(foodcore, name), name
+
+
+def test_reask_option_is_part_of_the_public_surface():
+    # Unresolved.options carries ReaskOption values, so a host needs the name
+    # to build and branch on choices. It must be the SAME class the contract
+    # module defines — a second copy would make isinstance checks lie.
+    from foodcore.provenance import ReaskOption
+
+    assert foodcore.ReaskOption is ReaskOption
 
 
 def test_importing_the_package_does_not_require_the_engines():

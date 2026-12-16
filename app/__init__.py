@@ -24,7 +24,7 @@ The deal with a host app, in four sentences:
 Public surface (everything else is private)::
 
     from foodcore import (
-        Provenance, Resolved, Unresolved, Outcome,   # the contract
+        Provenance, Resolved, Unresolved, ReaskOption, Outcome,   # the contract
         SourceRecord,                                # dataset registry, plain data
         Dataset, load_dataset, build_dataset,        # reference data
         FoodRow, FoodRecord, Portion, FoodMatch,     # its record types
@@ -61,6 +61,7 @@ from .provenance import (
     SOURCES,
     Outcome,
     Provenance,
+    ReaskOption,
     Resolved,
     Unresolved,
     VocabularyError,
@@ -153,6 +154,7 @@ __all__ = [
     "Provenance",
     "Resolved",
     "Unresolved",
+    "ReaskOption",
     "Outcome",
     "VocabularyError",
     "SOURCES",

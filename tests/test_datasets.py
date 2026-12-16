@@ -4,7 +4,8 @@ import os
 
 import pytest
 
-from foodcore import SourceRecord, build_dataset, load_dataset, rule_version
+from foodcore import (ReaskOption, SourceRecord, build_dataset, load_dataset,
+                      rule_version)
 from foodcore.datasets import DATASET_ENV_VAR, DatasetError, bundled_dataset
 
 VERSION = rule_version("convert")
@@ -380,6 +381,52 @@ def test_a_bare_measure_is_refused_when_only_prepared_rows_exist(tmp_path):
     assert outcome.resolved is False
     assert outcome.reason == "qualifier_required"
     assert "chopped" in outcome.detail and "sliced" in outcome.detail
+    # The choices are data, not just prose: each value is the exact argument
+    # that re-asks through portion_grams.
+    assert outcome.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
+
+
+def test_naming_the_qualifier_resolves_through_portion_grams(tmp_path):
+    dataset = load_dataset(write_onion(str(tmp_path / "fc.sqlite")))
+
+    chopped = dataset.portion_grams("usda:170000", "cup", version=VERSION,
+                                    qualifier="chopped")
+
+    assert chopped.resolved is True
+    assert chopped.value == 160.0
+    assert chopped.unit == "g"
+    # Provenance is stamped from the row the caller's choice selected — the
+    # re-ask loses nothing a direct portion_grams answer would carry.
+    assert chopped.provenance.source == "usda"
+    assert chopped.provenance.source_id == "170000#p1"
+    assert chopped.provenance.method == "measured"
+    assert chopped.provenance.license == "CC0-1.0"
+    assert chopped.provenance.retrieved == "2025-04-01"
+    assert chopped.provenance.version == VERSION
+
+    sliced = dataset.portion_grams("usda:170000", "cup", version=VERSION,
+                                   qualifier="sliced")
+    assert sliced.resolved is True
+    assert sliced.value == 115.0
+
+
+def test_an_unknown_qualifier_still_refuses_with_the_same_options(tmp_path):
+    dataset = load_dataset(write_onion(str(tmp_path / "fc.sqlite")))
+
+    outcome = dataset.portion_grams("usda:170000", "cup", version=VERSION,
+                                    qualifier="diced")
+
+    # No guessing, no crash: a choice the dataset does not publish changes
+    # nothing about the refusal.
+    assert outcome.resolved is False
+    assert outcome.reason == "qualifier_required"
+    assert outcome.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
 
 
 def test_a_bare_measure_is_refused_when_only_sized_rows_exist(tmp_path):
@@ -391,6 +438,19 @@ def test_a_bare_measure_is_refused_when_only_sized_rows_exist(tmp_path):
     # knows medium, and standing it in without saying so is the fabrication.
     assert outcome.reason == "size_required"
     assert "medium" in outcome.detail
+    assert outcome.options == (ReaskOption("size", "medium", "medium"),)
+
+
+def test_naming_the_size_resolves_through_portion_grams(tmp_path):
+    dataset = load_dataset(write_onion(str(tmp_path / "fc.sqlite")))
+
+    outcome = dataset.portion_grams("usda:170000", "piece", version=VERSION,
+                                    size="medium")
+
+    assert outcome.resolved is True
+    assert outcome.value == 110.0
+    assert outcome.provenance.source_id == "170000#p3"
+    assert outcome.provenance.version == VERSION
 
 
 def test_an_unknown_measure_is_still_no_portion_data(tmp_path):

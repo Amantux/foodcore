@@ -6,10 +6,13 @@ wins — that is the entire point of importing it.
 """
 import pytest
 
+from foodcore import (ReaskOption, SourceRecord, build_dataset, load_dataset,
+                      rule_version)
 from foodcore.convert import (
     CONF_COUNT_SIZED,
     CONF_COUNT_UNSIZED,
     CONF_PHYSICAL,
+    CONF_PORTION_DIRECT,
     PackageSize,
     convert,
     convert_text,
@@ -447,6 +450,147 @@ def test_refusal_reasons(dataset, call, reason):
 def test_a_refusal_never_carries_a_number(dataset):
     got = convert_text("1 can tomatoes", "g", dataset=dataset)
     assert not hasattr(got, "value")
+
+
+# =========================================================================
+# The re-ask contract: options on the 'say which' refusals
+# =========================================================================
+
+def test_a_qualifier_refusal_carries_the_published_qualifiers_as_options(dataset):
+    got = convert_text("1 cup onions", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "qualifier_required"
+    # The choices are data, not just prose: each value is the exact argument
+    # that re-asks through the same entry point that refused.
+    assert got.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
+
+
+def test_naming_the_qualifier_resolves_through_convert_text(dataset):
+    got = convert_text("1 cup onions", "g", dataset=dataset, qualifier="chopped")
+    assert isinstance(got, Resolved)
+    approx(got.value, 160.0)
+    # Provenance is stamped from the row the caller's choice selected — the
+    # re-ask loses nothing a direct portion answer would carry.
+    assert got.provenance.method == "calculated"
+    assert got.provenance.confidence == CONF_PORTION_DIRECT
+    assert got.provenance.source_id.startswith(ONION + "#")
+    # The record-level entry point takes the same choice.
+    direct = convert(1, "cup", "g", food=rec(dataset, ONION), dataset=dataset,
+                     qualifier="chopped")
+    assert isinstance(direct, Resolved)
+    approx(direct.value, 160.0)
+
+
+def test_an_unknown_qualifier_still_refuses_with_the_same_options(dataset):
+    got = convert_text("1 cup onions", "g", dataset=dataset, qualifier="diced")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "qualifier_required"
+    # No guessing, no crash: a choice the dataset does not publish changes
+    # nothing about the refusal.
+    assert got.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
+
+
+def test_a_named_qualifier_never_falls_back_to_density(dataset):
+    """Cream HAS a density (its unqualified tbsp row), so without the
+    skip-rule an unknown qualifier would silently answer ~240 g. Deriving from
+    density would answer a preparation the dataset does not publish; a named
+    qualifier that misses must refuse, not approximate."""
+    got = convert_text("1 cup cream", "g", dataset=dataset, qualifier="cubed")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "qualifier_required"
+    assert got.options == (
+        ReaskOption("qualifier", "fluid", "fluid"),
+        ReaskOption("qualifier", "whipped", "whipped"),
+    )
+
+
+def write_sized_only_dataset(path):
+    """A food with sized rows but no medium and no sizeless row, so a bare
+    count has no convention to stand in and must ask which size."""
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "April 2025", "2025-04-01", "CC0-1.0")],
+        foods=[{"key": "usda:900001", "name": "Turnips, raw", "provider": "usda",
+                "source_id": "900001"}],
+        portions=[
+            {"food_key": "usda:900001", "measure": "piece", "size": "small",
+             "grams": 80.0, "method": "measured", "confidence": 0.95,
+             "source_id": "t1"},
+            {"food_key": "usda:900001", "measure": "piece", "size": "large",
+             "grams": 200.0, "method": "measured", "confidence": 0.95,
+             "source_id": "t2"},
+        ],
+        nutrients=[],
+    )
+    return path
+
+
+def test_size_required_carries_the_published_sizes_as_options(tmp_path):
+    dataset = load_dataset(write_sized_only_dataset(str(tmp_path / "fc.sqlite")))
+
+    got = convert_text("3 turnips", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "size_required"
+    # Only rows a re-ask can resolve become options — sorted, unqualified,
+    # sized — and the same list the detail sentence names.
+    assert got.options == (
+        ReaskOption("size", "large", "large"),
+        ReaskOption("size", "small", "small"),
+    )
+    assert "large" in got.detail and "small" in got.detail
+
+    # The text re-ask with the size word resolves through the same entry.
+    reask = convert_text("3 small turnips", "g", dataset=dataset)
+    assert isinstance(reask, Resolved)
+    approx(reask.value, 240.0)
+    assert reask.provenance.method == "estimated"
+    assert reask.provenance.confidence == CONF_COUNT_SIZED
+
+
+def test_a_named_size_the_dataset_does_not_publish_carries_no_options(tmp_path):
+    """Options accompany the 'say which' refusals only: when the caller NAMED
+    a size and the row is missing, the prose list stays prose, so a host can
+    pair reason with options cleanly."""
+    dataset = load_dataset(write_sized_only_dataset(str(tmp_path / "fc.sqlite")))
+
+    got = convert_text("3 jumbo turnips", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "no_portion_record"
+    assert "large" in got.detail and "small" in got.detail
+    assert got.options == ()
+
+
+def test_ambiguous_food_carries_the_candidates_as_food_options(dataset):
+    match = dataset.resolve_food("grain")
+    assert not match.confident and len(match.candidates) > 1
+
+    got = convert_text("1 cup grain", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "ambiguous_food"
+    # The options mirror the matcher's candidates — same order — and the VALUE
+    # is the food KEY, not the source_id, because portion_grams, food_record
+    # and food all take the key.
+    assert got.options == tuple(
+        ReaskOption("food", record.description, record.key)
+        for record, _ in match.candidates
+    )
+
+    # The re-ask loop, with no prose parsing: each option value goes straight
+    # back into the dataset and resolves.
+    for opt in got.options:
+        record = dataset.food_record(opt.value)
+        assert record is not None
+        assert record.key == opt.value
+        outcome = dataset.portion_grams(opt.value, "cup",
+                                        version=rule_version("convert"))
+        assert outcome.resolved is True
+        assert outcome.value > 0
 
 
 # =========================================================================

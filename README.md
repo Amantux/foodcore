@@ -22,6 +22,44 @@ else:
     print(outcome.reason, outcome.detail)     # "no_portion_data", "…give a weight"
 ```
 
+When the refusal is a *say which* one, the choices come back as data too: the
+host renders the labels, the user taps one, and the **same call** re-asks with
+its `value` — the refusal's answer is one keyword argument away.
+
+```python
+ask = dataset.portion_grams("usda:170000", "cup",
+                            version=foodcore.rule_version("convert"))
+# Unresolved(reason="qualifier_required",
+#            detail="Onions, raw publishes 'cup' only as chopped, sliced — …",
+#            options=(ReaskOption("qualifier", "chopped", "chopped"),
+#                     ReaskOption("qualifier", "sliced", "sliced")))
+
+opt = ask.options[0]                          # the host displays opt.label …
+answer = dataset.portion_grams("usda:170000", "cup",
+                               version=foodcore.rule_version("convert"),
+                               qualifier=opt.value)  # … and sends back opt.value
+# Resolved(160.0, "g", provenance=…) — the same provenance contract as any
+# direct answer; answering a refusal's own question loses nothing
+```
+
+An ambiguous food name loops the same way, except the option `value` is the
+food **key**, so no refusal prose is ever parsed:
+
+```python
+from foodcore import convert
+
+got = convert.convert_text("1 cup grain", "g", dataset=dataset)
+# Unresolved(reason="ambiguous_food", options=(
+#     ReaskOption("food", "Rice, …, enriched, cooked", "usda:168878"),
+#     ReaskOption("food", "Rice, …, raw, enriched",    "usda:168877")))
+
+rec = dataset.food_record(got.options[0].value)   # the value IS the key
+grams = dataset.portion_grams(rec.key, "cup",
+                              version=foodcore.rule_version("convert"))
+# Resolved(158.0, "g", provenance=…) — the same answer the engine gives:
+convert.convert(1, "cup", "g", food=rec, dataset=dataset)   # 158.0 g
+```
+
 ## The one rule
 
 **Every engine returns `Resolved` or `Unresolved`. Never `None`, and never `0`
@@ -31,7 +69,9 @@ standing in for unknown.**
 Conflating them is how a nutrition panel quietly lies and how an allergen filter
 calls an unknown food safe, and preventing that is why this package exists.
 `Unresolved` is a legitimate answer, not an error: it carries a machine-readable
-`reason` your code can branch on and a one-sentence `detail` you can show a user.
+`reason` your code can branch on, a one-sentence `detail` you can show a user,
+and — when a choice would fix it — the choices themselves as data in `options`,
+each `value` the exact argument to re-ask with.
 
 ```python
 from foodcore import Provenance, Resolved, Unresolved
@@ -82,12 +122,12 @@ Everything else is private and may change without notice.
 
 | Name | What it is |
 |---|---|
-| `Provenance`, `Resolved`, `Unresolved`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate |
+| `Provenance`, `Resolved`, `Unresolved`, `ReaskOption`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate. An `Unresolved` may carry `options`: the published choices as a tuple of `ReaskOption(kind, label, value)`, each `value` the exact argument to pass back to re-ask (`kind` is `"qualifier"`, `"size"`, or `"food"`) |
 | `VocabularyError`, `SOURCES`, `METHODS`, `LICENSES` | the closed vocabularies and the error raised on a violation |
 | `load_dataset(path=None, *, allow_minimal=True)` | open the reference dataset (see below) |
-| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)` → `FoodRecord`; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
+| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)` → `FoodRecord`; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
 | `FoodRow` | `key`, `name`, `provider`, `source_id` — a **candidate**, without measurements. What `search_foods` returns |
-| `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
+| `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None, *, qualifier=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
 | `Portion` | one measured portion: `measure`, `size`, `qualifier`, `amount`, `gram_weight`, `grams_per_unit`, `method`, `confidence`, `source_id`, `raw_text` |
 | `FoodMatch` | `query`, `confident`, `candidates` → `((FoodRecord, score), …)`, `food` (None unless confident), `describe(limit)` |
 | `SourceRecord` | one dataset snapshot as **plain frozen data**: provider, dataset version, retrieved date, licence, record count, notes. `to_dict()` / `from_dict()`, and `provenance(...)` to mint a `Provenance` that cannot disagree with the snapshot it came from |
@@ -180,13 +220,15 @@ dataset does *not* contain.
 
 **Ambiguity is refused, one layer down.** `portion_grams` applies the same
 refuse-rather-than-fabricate rule the conversion engine does, so it has three
-failure reasons, not one — branch on all of them:
+failure reasons, not one — and `convert_text`'s food matcher adds a fourth when
+a name matches several distinct foods. Branch on all of them:
 
 | `reason` | Means |
 |---|---|
-| `qualifier_required` | the food publishes this measure only *prepared*, and the variants disagree materially (onion `cup, chopped` 160 g vs `cup, sliced` 115 g). `detail` names them; `food_record(key).qualified_portions(measure)` enumerates them so you can offer the choice |
-| `size_required` | published only by size (small/medium/large). `sized_portions(measure)` enumerates them |
+| `qualifier_required` | the food publishes this measure only *prepared*, and the variants disagree materially (onion `cup, chopped` 160 g vs `cup, sliced` 115 g). `options` carry the variants as `ReaskOption`s — `value` the exact `qualifier=` to re-ask with; `food_record(key).qualified_portions(measure)` is the deeper enumeration |
+| `size_required` | published only by size (small/medium/large). `options` carry the sizes a re-ask can answer — `value` the exact `size=`; `sized_portions(measure)` enumerates the published ones |
 | `no_portion_data` | genuinely absent from the dataset |
+| `ambiguous_food` | `convert_text`'s matcher found several distinct foods and refused to pick. `options` carry the candidates; each `value` is the food key you can hand to `food_record(key)` or `portion_grams(key, …)` |
 
 There is deliberately **no spread threshold**. A food either publishes an
 unqualified row for the measure or it does not; inventing "refuse only if they
@@ -349,12 +391,23 @@ Dataset schema history:
   `no_portion_data` as the only failure will now see `qualifier_required` /
   `size_required` for foods that previously returned a single confident —
   and sometimes 39% wrong — number.
+- **The say-which refusals carry the choices that fix them as data.** Beside
+  `reason` and `detail`, `Unresolved.options` lists the published choices as
+  `ReaskOption`s: render `label`, re-ask with `value` — `qualifier=` / `size=`
+  back into `portion_grams`, `qualifier=` into `convert_text` / `convert`, or a
+  food key into `food_record`. `to_dict()` adds the `options` key only when
+  there are choices to offer.
 - **`convert(..., food=…)` takes a `FoodRecord`**, from `food_record(key)` or
   `resolve_food(text).food`. `Dataset.food(key)` still returns a `FoodRow`.
+- **`convert_text` and `convert` take `qualifier=`** (and `convert` also takes
+  `size=`): a say-which refusal re-asks through the same entry point that
+  refused it. `convert_text` needs no size parameter — in free text the size
+  is part of the sentence ("3 small onions").
 - **`build_dataset` is stricter**: every portion row needs a non-empty
   `source_id` (it is part of the portion key) and `amount > 0`.
-- Unchanged: `load_dataset`, `Resolved` / `Unresolved` / `Provenance`,
-  `convert_text(text, to_unit, *, dataset)`, `rule_version`, `SourceRecord`.
+- Unchanged: `load_dataset`, `rule_version`, `SourceRecord`, and the
+  `Provenance` / `Resolved` / `Unresolved` contract — `options` defaults to
+  empty, so existing constructions and `to_dict()` consumers are unaffected.
 
 ## Extraction
 
