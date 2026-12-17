@@ -199,6 +199,18 @@ def test_a_future_schema_version_is_refused(tmp_path):
     assert "99" in str(exc.value)
 
 
+def test_the_dataset_schema_version_has_one_declaration(tmp_path):
+    import foodcore
+
+    # The constant hosts pin must equal the one the loader enforces. This is
+    # the ledger test: it fails the moment a future bump touches only one side
+    # of the derivation, and the round-trip proves stamped == enforced ==
+    # public end to end.
+    assert foodcore.DATASET_SCHEMA_VERSION == foodcore.datasets.SCHEMA_VERSION
+    dataset = load_dataset(write_dataset(str(tmp_path / "fc.sqlite")))
+    assert dataset.schema_version == foodcore.DATASET_SCHEMA_VERSION
+
+
 def test_a_corrupt_file_raises_a_curated_error_not_driver_text(tmp_path):
     path = tmp_path / "corrupt.sqlite"
     path.write_bytes(b"this is not a database")

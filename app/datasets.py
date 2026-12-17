@@ -94,7 +94,11 @@ _BUNDLED_RESOURCE = "bundled.json"
 #    export and pin foodcore by SHA — so moving the SHA without rebuilding is
 #    the normal way to hit it, not an exotic one. A stored key the reader cannot
 #    name is a schema break whatever the columns say.
-_SCHEMA_VERSION = 3
+#
+# This is the single declaration: foodcore.DATASET_SCHEMA_VERSION is derived
+# from here, so a bump changes this literal alone (the ledger test in
+# tests/test_datasets.py proves the two stay coherent).
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -400,11 +404,11 @@ class Dataset:
                 f"{raw_version!r}, which is not a number. Rebuild it with "
                 "`python3 -m foodcore.cli build-usda`."
             ) from None
-        if self._schema_version != _SCHEMA_VERSION:
+        if self._schema_version != SCHEMA_VERSION:
             raise DatasetError(
                 f"{self._describe()} was built with dataset schema "
                 f"{self._schema_version}, but this foodcore reads schema "
-                f"{_SCHEMA_VERSION}. Rebuild it with "
+                f"{SCHEMA_VERSION}. Rebuild it with "
                 "`python3 -m foodcore.cli build-usda`, or upgrade foodcore."
             )
         self._sources = self._read_sources()
@@ -1021,7 +1025,7 @@ def _write(conn: sqlite3.Connection, records: _Records) -> dict[str, int]:
     conn.executescript(_SCHEMA)
     conn.executemany(
         "INSERT INTO meta (key, value) VALUES (?, ?)",
-        [("schema_version", str(_SCHEMA_VERSION)), ("builder", records.builder)],
+        [("schema_version", str(SCHEMA_VERSION)), ("builder", records.builder)],
     )
     conn.executemany(
         "INSERT INTO source (provider, dataset_version, retrieved_at, license, "

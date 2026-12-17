@@ -52,6 +52,7 @@ from .datasets import (
     FoodRecord,
     FoodRow,
     Portion,
+    SCHEMA_VERSION,
     build_dataset,
     load_dataset,
 )
@@ -110,10 +111,12 @@ except Exception:                           # pragma: no cover
 RULE_EPOCH = 1
 
 #: Dataset files declare the schema they were built with; a Dataset refuses to
-#: open one built for a different schema rather than mis-reading it.
-#: 2 — portion rows carry size/qualifier/amount, so "cup, chopped" and
-#: "cup, sliced" stay distinct instead of colliding on one measure name.
-DATASET_SCHEMA_VERSION = 3
+#: open one built for a different schema rather than mis-reading it. The number
+#: is DERIVED from foodcore.datasets.SCHEMA_VERSION — the single declaration,
+#: where the version history lives — so a bump changes that literal alone and
+#: never a second copy here. The ledger test in tests/test_datasets.py proves
+#: the public constant, the loader's check and the builder's stamp agree.
+DATASET_SCHEMA_VERSION = SCHEMA_VERSION
 
 
 def rule_version(kind: str) -> str:
