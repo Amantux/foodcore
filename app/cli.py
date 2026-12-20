@@ -1,12 +1,14 @@
 """``python3 -m foodcore.cli`` — build and inspect a reference dataset, drive the diary.
 
-Three command groups, all run by an operator (or a host app's import job), never in a
+Four command groups, all run by an operator (or a host app's import job), never in a
 request path:
 
     python3 -m foodcore.cli build-usda --fdc-dir ./FoodData_Central_csv \\
         --out /config/mymeal/foodcore.sqlite --dataset-version "April 2025"
 
     python3 -m foodcore.cli info --dataset /config/mymeal/foodcore.sqlite
+
+    python3 -m foodcore.cli check --dataset /config/mymeal/foodcore.sqlite
 
 ``--dataset-version`` and ``--retrieved`` are **required** for a build because
 they become ``Provenance.dataset_version`` / ``retrieved`` on every value the
@@ -20,7 +22,7 @@ import datetime
 import sqlite3
 import sys
 
-from .datasets import DatasetError, build_dataset, load_dataset
+from .datasets import DatasetError, build_dataset, check_dataset, load_dataset
 from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
 
 
@@ -50,6 +52,14 @@ def main(argv: list[str] | None = None) -> int:
     info.add_argument("--dataset", default=None,
                       help="path to the dataset (default: $FOODCORE_DATASET, "
                            "else the bundled minimal one)")
+
+    check = sub.add_parser(
+        "check",
+        help="validate a dataset file against the conformance rules",
+    )
+    check.add_argument("--dataset", default=None,
+                       help="path to the dataset (default: $FOODCORE_DATASET, "
+                            "else the bundled minimal one)")
 
     diary = sub.add_parser(
         "diary",
@@ -115,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         return _build_usda(args)
     if args.command == "info":
         return _info(args)
+    if args.command == "check":
+        return _check(args)
     if args.command == "diary":
         return _diary(args)
     return 2
@@ -190,6 +202,21 @@ def _info(args) -> int:
             f"{record.record_count} records)"
         )
     return 0
+
+
+def _check(args) -> int:
+    try:
+        findings = check_dataset(args.dataset)
+    except DatasetError as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    for finding in findings:
+        print(f"{finding.rule_id}: {finding.detail}")
+    if not findings:
+        # One line of its own, so an operator can tell "ran and passed"
+        # from "did nothing".
+        print("dataset is conformant")
+    return 1 if findings else 0
 
 
 def _diary(args) -> int:

@@ -106,8 +106,8 @@ def test_public_surface_is_small_and_explicit():
         "VocabularyError",
         "SOURCES", "METHODS", "LICENSES",
         "SourceRecord",
-        "Dataset", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
-        "load_dataset", "build_dataset",
+        "Dataset", "Finding", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
+        "load_dataset", "build_dataset", "check_dataset",
         "__version__", "RULE_EPOCH", "DATASET_SCHEMA_VERSION", "rule_version",
         # the export-token host contract (README: "Export tokens")
         "verify_export_token", "TokenStore", "TokenStoreError",
