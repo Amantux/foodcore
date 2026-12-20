@@ -753,6 +753,103 @@ def test_import_csv_requires_the_exact_header(tmp_path, conn):
         db.import_csv(bad, db=conn)
 
 
+def test_search_entries_hits_title(conn):
+    entry_id = db.add_entry("2026-11-25", "Tofu scramble", kcal=450.0, db=conn)
+
+    hits = db.search_entries(term="tofu", db=conn)
+
+    assert [hit["id"] for hit in hits] == [entry_id]
+
+
+def test_search_entries_hits_note(conn):
+    entry_id = db.add_entry(
+        "2026-11-25", "Dinner", note="leftover tofu curry", kcal=600.0, db=conn
+    )
+
+    hits = db.search_entries(term="tofu", db=conn)
+
+    assert [hit["id"] for hit in hits] == [entry_id]
+
+
+def test_search_entries_hits_tags(conn):
+    entry_id = db.add_entry("2026-11-25", "Lunch", tags="vegetarian,tofu", db=conn)
+
+    hits = db.search_entries(term="tofu", db=conn)
+
+    assert [hit["id"] for hit in hits] == [entry_id]
+
+
+def test_search_entries_miss_returns_nothing(conn):
+    db.add_entry("2026-11-25", "Tofu scramble", db=conn)
+
+    assert db.search_entries(term="oats", db=conn) == []
+
+
+def test_search_entries_is_case_insensitive(conn):
+    entry_id = db.add_entry("2026-11-25", "Tofu scramble", db=conn)
+
+    assert [hit["id"] for hit in db.search_entries(term="TOFU", db=conn)] == [entry_id]
+    assert [hit["id"] for hit in db.search_entries(term="tofu", db=conn)] == [entry_id]
+
+
+def test_search_entries_treats_like_wildcards_as_literal_text(conn):
+    db.add_entry("2026-11-25", "Tofu scramble", db=conn)
+
+    # Unescaped, '_' matches any single character (here the space in "Tofu
+    # scramble") and '%' matches everything, so a term containing one would
+    # silently return unrelated entries.
+    assert db.search_entries(term="tofu_", db=conn) == []
+    assert db.search_entries(term="%", db=conn) == []
+
+
+def test_search_entries_are_newest_first(conn):
+    older = db.add_entry("2026-11-24", "Tofu lunch", db=conn)
+    same_day_first = db.add_entry("2026-11-25", "Tofu breakfast", db=conn)
+    same_day_second = db.add_entry("2026-11-25", "Tofu dinner", db=conn)
+
+    hits = db.search_entries(term="tofu", db=conn)
+
+    # Different days newest-first; entries sharing a "when" by id DESC, so the
+    # insertion order of the same-day pair comes back reversed.
+    assert [hit["id"] for hit in hits] == [same_day_second, same_day_first, older]
+
+
+def test_search_entries_honours_limit(conn):
+    db.add_entry("2026-11-23", "Tofu oats", db=conn)
+    middle = db.add_entry("2026-11-24", "Tofu toast", db=conn)
+    newest = db.add_entry("2026-11-25", "Tofu scramble", db=conn)
+
+    hits = db.search_entries(term="tofu", limit=2, db=conn)
+
+    assert [hit["id"] for hit in hits] == [newest, middle]
+
+
+def test_search_entries_with_empty_text_returns_nothing(conn):
+    db.add_entry("2026-11-25", "Tofu scramble", db=conn)
+
+    assert db.search_entries(term="", db=conn) == []
+    assert db.search_entries(term="   ", db=conn) == []
+
+
+def test_search_entries_on_an_empty_database_returns_nothing(conn):
+    assert db.search_entries(term="tofu", db=conn) == []
+
+
+def test_search_entries_match_the_list_entry_shape(conn):
+    entry_id = db.add_entry(
+        "2026-11-25", "Tofu scramble", note="with chilli", kcal=450.0,
+        tags="vegetarian", db=conn,
+    )
+
+    hits = db.search_entries(term="tofu", db=conn)
+    entries = db.list_entries(db=conn)
+
+    # Search adds no fields: a hit is exactly the list entry for that row.
+    assert len(hits) == 1
+    assert hits[0] == entries[0]
+    assert hits[0]["id"] == entry_id
+
+
 # --- the 'Log again' row: rendering, one-tap write, 'Logged' confirmation -------
 
 

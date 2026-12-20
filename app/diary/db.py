@@ -26,6 +26,7 @@ __all__ = [
     "init_db",
     "import_csv",
     "list_entries",
+    "search_entries",
     "update_entry",
 ]
 
@@ -60,6 +61,13 @@ _INSERT_SQL = (
 _LIST_SQL = (
     'SELECT id, "when", kind, title, note, kcal, tags, source '
     'FROM entries ORDER BY "when" DESC, id DESC'
+)
+_SEARCH_SQL = (
+    'SELECT id, "when", kind, title, note, kcal, tags, source '
+    "FROM entries WHERE lower(title) LIKE ? ESCAPE '\\' "
+    "OR lower(note) LIKE ? ESCAPE '\\' "
+    "OR lower(tags) LIKE ? ESCAPE '\\' "
+    'ORDER BY "when" DESC, id DESC LIMIT ?'
 )
 _GET_SQL = (
     'SELECT id, "when", kind, title, note, kcal, tags, source '
@@ -126,6 +134,32 @@ def list_entries(
 ) -> list[dict[str, Any]]:
     """Return the entries, newest first: ``ORDER BY "when" DESC, id DESC``."""
     rows = _connect(db).execute(_LIST_SQL).fetchall()
+    return [_row(row) for row in rows]
+
+
+def _like_escape(text: str) -> str:
+    """Neutralise LIKE wildcards in a search term (used with ESCAPE '\\').
+
+    Deliberately duplicated from ``foodcore.datasets._like_escape`` rather
+    than imported: the diary package stays independent of the datasets module.
+    """
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_entries(
+    *,
+    db: str | Path | sqlite3.Connection | None = None,
+    term: str,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Return entries whose title, note or tags contain ``term``, newest first."""
+    needle = (term or "").strip().lower()
+    if not needle:
+        return []
+    pattern = f"%{_like_escape(needle)}%"
+    rows = _connect(db).execute(
+        _SEARCH_SQL, (pattern, pattern, pattern, max(1, int(limit)))
+    ).fetchall()
     return [_row(row) for row in rows]
 
 

@@ -21,7 +21,7 @@ import sqlite3
 import sys
 
 from .datasets import DatasetError, build_dataset, load_dataset
-from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, search_entries, update_entry
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diary = sub.add_parser(
         "diary",
-        help="the household food diary: add / list / edit / delete / import",
+        help="the household food diary: add / list / search / edit / delete / import",
     )
     diary_commands = diary.add_subparsers(dest="diary_command", required=True)
 
@@ -66,6 +66,15 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="diary store file (default: the diary's own store)",
     )
+
+    diary_search = diary_commands.add_parser(
+        "search",
+        help="search entries by title, note or tags, newest first",
+    )
+    diary_search.add_argument("term", help='what to look for, e.g. "tofu"')
+    diary_search.add_argument("--db", default=None, help="diary store file")
+    diary_search.add_argument("--limit", type=int, default=200,
+                              help="most hits to print (default: 200)")
 
     diary_add = diary_commands.add_parser(
         "add",
@@ -195,6 +204,8 @@ def _info(args) -> int:
 def _diary(args) -> int:
     if args.diary_command == "list":
         return _diary_list(args)
+    if args.diary_command == "search":
+        return _diary_search(args)
     if args.diary_command == "add":
         return _diary_add(args)
     if args.diary_command == "edit":
@@ -221,6 +232,27 @@ def _diary_list(args) -> int:
                 line += f" ({_fmt_kcal(entry['kcal'])} kcal)"
             print(line)
         print(f"  total: {_fmt_kcal(totals.get(day, 0.0))}")
+    return 0
+
+
+def _diary_search(args) -> int:
+    init_db(db=args.db)
+    hits = search_entries(db=args.db, term=args.term, limit=args.limit)
+    if not hits:
+        print(f'No entries match "{args.term}".')
+        return 0
+    days: dict[str, list[dict]] = {}
+    for entry in hits:
+        days.setdefault(str(entry["when"])[:10], []).append(entry)
+    for day, group in days.items():
+        print(day)
+        for entry in group:
+            moment = str(entry["when"])
+            clock = moment[11:16] if len(moment) > 16 else moment
+            line = f"  {clock}  {entry['title']}"
+            if entry["kcal"] is not None:
+                line += f" ({_fmt_kcal(entry['kcal'])} kcal)"
+            print(line)
     return 0
 
 

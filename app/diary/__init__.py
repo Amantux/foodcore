@@ -52,6 +52,7 @@ from .db import (
     import_csv,
     init_db,
     list_entries,
+    search_entries,
     update_entry,
 )
 from .seam import (
@@ -124,6 +125,7 @@ __all__ = [
     "import_csv",
     "init_db",
     "list_entries",
+    "search_entries",
     "update_entry",
     # the SQLite storage seam: the diary table, its provenance CHECK, and the
     # write paths that assign provenance themselves and refuse a claimed one

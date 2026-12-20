@@ -294,6 +294,50 @@ def test_diary_list_is_newest_first_and_groups_by_day(tmp_path, capsys):
     assert out.index("Dinner") < out.index("Lunch")
 
 
+def test_diary_search_prints_hits_newest_first_grouped_by_day(tmp_path, capsys):
+    db = diary_db(tmp_path)
+    main(["diary", "add", "Tofu stir-fry", "--kcal", "500", "--when", "2026-11-24T12:30:00", "--db", db])
+    main(["diary", "add", "Tofu curry", "--kcal", "620", "--when", "2026-11-25T19:00:00", "--db", db])
+    main(["diary", "add", "Chicken stir-fry", "--kcal", "700", "--when", "2026-11-25T20:00:00", "--db", db])
+
+    capsys.readouterr()  # the add commands reported their entry ids
+    assert main(["diary", "search", "tofu", "--db", db]) == 0
+    out = capsys.readouterr().out
+    # Only the matching entries, grouped by day, newest day first.
+    assert "2026-11-25" in out
+    assert "2026-11-24" in out
+    assert out.index("2026-11-25") < out.index("2026-11-24")
+    assert out.index("Tofu curry") < out.index("Tofu stir-fry")
+    # kcal renders through _fmt_kcal: no trailing ".0" on whole numbers.
+    assert "620 kcal" in out
+    assert "500 kcal" in out
+    assert "500.0" not in out
+    # The non-matching entry is absent, and no per-day total line is printed.
+    assert "Chicken stir-fry" not in out
+    assert "total:" not in out
+
+
+def test_diary_search_no_match_prints_one_plain_sentence_and_exits_zero(tmp_path, capsys):
+    db = diary_db(tmp_path)
+    main(["diary", "add", "Chicken stir-fry", "--kcal", "700", "--db", db])
+
+    capsys.readouterr()  # the add command reported its entry id
+    assert main(["diary", "search", "pizza", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == 'No entries match "pizza".'
+
+
+def test_diary_search_honours_limit(tmp_path, capsys):
+    db = diary_db(tmp_path)
+    main(["diary", "add", "Tofu stir-fry", "--kcal", "500", "--when", "2026-11-24T12:30:00", "--db", db])
+    main(["diary", "add", "Tofu curry", "--kcal", "620", "--when", "2026-11-25T19:00:00", "--db", db])
+
+    capsys.readouterr()  # the add commands reported their entry ids
+    assert main(["diary", "search", "tofu", "--db", db, "--limit", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "Tofu curry" in out
+    assert "Tofu stir-fry" not in out
+
+
 def test_diary_add_edit_delete_cycle_on_a_temp_db(tmp_path, capsys):
     db = diary_db(tmp_path)
     assert main(["diary", "add", "Dinner", "--kcal", "600", "--db", db]) == 0
