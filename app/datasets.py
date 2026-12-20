@@ -333,13 +333,12 @@ class FoodMatch:
         return self.candidates[0][0] if (self.confident and self.candidates) else None
 
     def describe(self, limit: int = 5) -> str:
-        """Candidate list for an Unresolved detail — the metadata that actually
-        settles it for a human: the description and the state."""
-        out = []
-        for rec, score in self.candidates[:limit]:
-            states = "/".join(sorted(rec.states)) or "unspecified"
-            out.append(f"{rec.source_id} {rec.description} [{states}] score={score}")
-        return "; ".join(out)
+        """The candidates as plain descriptions, for a host to show.
+
+        Keys, states and scores stay in the data fields (``candidates``);
+        no refusal detail embeds this string any more.
+        """
+        return "; ".join(rec.description for rec, _ in self.candidates[:limit])
 
 
 #: Scores are by KIND of evidence with wide gaps, per the estate's resolution
