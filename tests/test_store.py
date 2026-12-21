@@ -2,7 +2,7 @@
 the single writer path."""
 import json
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,7 @@ from foodcore.store import (
     get_top_used,
     init_db,
     record_use,
+    week_total,
 )
 
 # --- the read path: one ISO-8601 day of entries, and the honest daily total ---
@@ -269,6 +270,200 @@ def test_the_daily_total_only_totals_the_day_it_is_given():
 
     assert total.entry_count == 1
     assert total.totals["calories"].value == pytest.approx(400.0)
+
+
+# --- the weekly digest: seven days composed from the daily card primitives ---
+
+#: The seven days ending at 2026-12-03 (inclusive) — the window
+#: ``week_total(entries, end_day="2026-12-03")`` totals.
+WEEK_DAYS = (
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29",
+    "2026-11-30",
+    "2026-12-01",
+    "2026-12-02",
+    "2026-12-03",
+)
+
+
+def _week_entries(calories=400.0):
+    """One fully-known macro entry for each of the seven days."""
+    return [
+        _macro_entry(
+            day, "lunch", "usda:168893",
+            calories=calories, protein=20.0, carbs=50.0, fat=10.0,
+        )
+        for day in WEEK_DAYS
+    ]
+
+
+def test_a_fully_known_week_sums_each_nutrient_across_the_seven_days():
+    entries = [
+        _macro_entry(
+            day, "lunch", "usda:168893",
+            calories=300.0 + 100.0 * index, protein=20.0, carbs=50.0, fat=10.0,
+        )
+        for index, day in enumerate(WEEK_DAYS)
+    ]
+
+    week = week_total(entries, end_day="2026-12-03")
+
+    assert week.start == "2026-11-27"
+    assert week.end == "2026-12-03"
+    # Exactly seven days, oldest first.
+    assert len(week.days) == 7
+    assert [day.date for day in week.days] == list(WEEK_DAYS)
+
+    # The week aggregate is a DailyTotal over the range, with no meal breakdown.
+    assert week.total.date == "2026-11-27..2026-12-03"
+    assert week.total.meals == {}
+    assert week.total.entry_count == 7
+    assert week.total.unresolved_count == 0
+
+    # 300+400+...+900 = 4200 kcal; the macros are 20/50/10 every day.
+    calories = week.total.totals["calories"]
+    assert isinstance(calories.outcome, Resolved)
+    assert calories.value == pytest.approx(4200.0)
+    assert calories.completeness == pytest.approx(1.0)
+    assert calories.contributors == WEEK_DAYS
+    assert calories.missing == ()
+    # The week sum's provenance is derived from the day totals' the same way a
+    # daily sum's is derived from its entries': internal, calc(...) composite,
+    # calculated method, mean confidence.
+    assert calories.outcome.provenance.source == "internal"
+    assert calories.outcome.provenance.source_id == "calc(internal:calc(usda:168893))"
+    assert calories.outcome.provenance.method == "calculated"
+
+    assert week.total.totals["protein"].value == pytest.approx(140.0)
+    assert week.total.totals["carbs"].value == pytest.approx(350.0)
+    assert week.total.totals["fat"].value == pytest.approx(70.0)
+
+
+def test_a_week_with_one_unknown_day_is_never_summed_as_if_complete():
+    entries = _week_entries()
+    # One day carries an unknown entry on top of a known one: that day is only
+    # 50% covered — below the daily threshold — so the day itself is unknown.
+    entries.append(
+        _entry(
+            "2026-12-01",
+            "dinner",
+            food="usda:169098",
+            unresolved=Unresolved(
+                reason="nutrient_not_reported",
+                detail="No composition for that food; give a food or a recipe.",
+            ),
+        )
+    )
+
+    week = week_total(entries, end_day="2026-12-03")
+
+    # The six clean days still total cleanly...
+    clean = [day for day in week.days if day.date != "2026-12-01"]
+    assert len(clean) == 6
+    assert all(day.totals["calories"].value == pytest.approx(400.0) for day in clean)
+    # ...the mixed day is unknown for every nutrient...
+    mixed = week.days[WEEK_DAYS.index("2026-12-01")]
+    assert mixed.unresolved_count == 1
+    assert all(mixed.totals[nutrient].value is None for nutrient in DAILY_NUTRIENTS)
+    # ...and so is the week: the known days are never summed as if complete.
+    for nutrient in DAILY_NUTRIENTS:
+        total = week.total.totals[nutrient]
+        assert isinstance(total.outcome, Unresolved), nutrient
+        assert total.value is None, "a week with an unknown day must not present a number"
+        assert total.outcome.reason == "incomplete"
+        assert "2026-12-01" in total.outcome.detail
+    assert week.total.totals["calories"].completeness == pytest.approx(6 / 7)
+    # The known days' sum is carried as the biased-low diagnostic, not as the value.
+    assert week.total.totals["calories"].partial_value == pytest.approx(2400.0)
+    assert week.total.entry_count == 8
+    assert week.total.unresolved_count == 1
+
+
+def test_a_week_with_one_empty_day_is_unknown_for_every_nutrient():
+    entries = [entry for entry in _week_entries() if entry.date != "2026-11-29"]
+
+    week = week_total(entries, end_day="2026-12-03")
+
+    # The empty day is the existing all-unknown day, reason and all.
+    empty = week.days[WEEK_DAYS.index("2026-11-29")]
+    assert empty.entry_count == 0
+    assert all(
+        empty.totals[nutrient].outcome.reason == "no_entries"
+        for nutrient in DAILY_NUTRIENTS
+    )
+    # The week is unknown for every nutrient — never a sum of the six known
+    # days as if the week were complete.
+    for nutrient in DAILY_NUTRIENTS:
+        total = week.total.totals[nutrient]
+        assert isinstance(total.outcome, Unresolved), nutrient
+        assert total.value is None
+        assert total.outcome.reason == "incomplete"
+        assert "2026-11-29" in total.outcome.detail
+    assert week.total.totals["calories"].partial_value == pytest.approx(2400.0)
+
+
+def test_an_all_empty_week_is_explicitly_unknown():
+    week = week_total([], end_day="2026-12-03")
+
+    assert len(week.days) == 7
+    assert all(day.entry_count == 0 for day in week.days)
+    # Every day is the existing all-unknown day...
+    assert all(
+        day.totals[nutrient].outcome.reason == "no_entries"
+        for day in week.days
+        for nutrient in DAILY_NUTRIENTS
+    )
+    # ...and the week says so too, nutrient by nutrient — never a zero.
+    assert week.total.entry_count == 0
+    assert week.total.unresolved_count == 0
+    assert week.total.meals == {}
+    for nutrient in DAILY_NUTRIENTS:
+        total = week.total.totals[nutrient]
+        assert isinstance(total.outcome, Unresolved), nutrient
+        assert total.value is None
+        assert total.outcome.reason == "no_entries"
+        assert total.outcome.detail
+
+
+def test_the_window_is_the_seven_days_ending_at_end_day_inclusive():
+    entries = [
+        # One day before the window opens and one day after it closes —
+        # entries outside the window are ignored.
+        _macro_entry("2026-11-26", "lunch", "usda:168893", calories=999.0, protein=5.0, carbs=6.0, fat=3.0),
+        _macro_entry("2026-12-04", "lunch", "usda:168893", calories=999.0, protein=5.0, carbs=6.0, fat=3.0),
+        # The window itself: 2026-11-27 .. 2026-12-03, both ends included.
+        _macro_entry("2026-11-27", "lunch", "usda:168893", calories=300.0, protein=20.0, carbs=50.0, fat=10.0),
+        _macro_entry("2026-12-03", "lunch", "usda:168893", calories=500.0, protein=30.0, carbs=40.0, fat=12.0),
+    ]
+
+    week = week_total(entries, end_day="2026-12-03")
+
+    assert week.start == "2026-11-27"
+    assert week.end == "2026-12-03"
+    assert [day.date for day in week.days] == list(WEEK_DAYS)
+    # Only the two in-window days are counted; the neighbours are ignored.
+    assert week.total.entry_count == 2
+    assert week.days[0].totals["calories"].value == pytest.approx(300.0)
+    assert week.days[-1].totals["calories"].value == pytest.approx(500.0)
+    # The five days with nothing logged are unknown, so the week is too.
+    assert not week.total.totals["calories"].resolved
+
+
+def test_week_total_defaults_to_the_seven_days_ending_today():
+    today = date.today()
+    entries = [
+        _macro_entry(today.isoformat(), "lunch", "usda:168893", calories=400.0, protein=20.0, carbs=50.0, fat=10.0),
+    ]
+
+    week = week_total(entries)
+
+    assert week.end == today.isoformat()
+    assert week.start == (today - timedelta(days=6)).isoformat()
+    assert len(week.days) == 7
+    assert week.days[-1].date == today.isoformat()
+    assert week.days[-1].totals["calories"].value == pytest.approx(400.0)
+
 
 # --- the write surface: the CHECK-constrained source and the single writer path ---
 

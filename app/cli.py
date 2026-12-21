@@ -22,6 +22,8 @@ import sys
 
 from .datasets import DatasetError, build_dataset, load_dataset
 from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .store import load_entries, week_total
+from .summary import render_week_card
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diary = sub.add_parser(
         "diary",
-        help="the household food diary: add / list / edit / delete / import",
+        help="the household food diary: add / list / edit / delete / import / week",
     )
     diary_commands = diary.add_subparsers(dest="diary_command", required=True)
 
@@ -109,6 +111,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     diary_import.add_argument("path", help="path to the diary CSV to import")
     diary_import.add_argument("--db", default=None, help="diary store file")
+
+    diary_week = diary_commands.add_parser(
+        "week",
+        help="print the seven-day week card over the card-stack diary",
+    )
+    diary_week.add_argument(
+        "--db",
+        default=None,
+        help="the card-stack JSON day-diary file the week card reads "
+             "(default: the store's own data/diary.json) — NOT the SQLite log "
+             "'diary list' / 'diary add' read; the two diary stores are "
+             "separate by design and this command does not bridge them",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "build-usda":
@@ -201,6 +216,8 @@ def _diary(args) -> int:
         return _diary_edit(args)
     if args.diary_command == "delete":
         return _diary_delete(args)
+    if args.diary_command == "week":
+        return _diary_week(args)
     return _diary_import(args)
 
 
@@ -285,6 +302,22 @@ def _diary_import(args) -> int:
         print(f"foodcore: {exc}", file=sys.stderr)
         return 1
     print(f"imported {count} entries from {args.path}")
+    return 0
+
+
+def _diary_week(args) -> int:
+    # Thin read-and-print: the aggregation lives in foodcore.store.week_total
+    # and the shape in foodcore.summary.render_week_card, so the CLI can never
+    # compute week totals a second way. `--db` here is the card-stack JSON day
+    # diary (foodcore.store's read path), NOT the SQLite log the other diary
+    # subcommands read — the two stores are separate by design, and bridging
+    # them would mean inventing provenance for rows that never carried any.
+    try:
+        entries = load_entries(args.db)
+    except (ValueError, OSError) as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    print(render_week_card(week_total(entries)))
     return 0
 
 

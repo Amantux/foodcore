@@ -16,7 +16,10 @@ owns the file (``data/diary.json`` unless it passes its own path), the same deal
 as the reference dataset; this half only ever reads it back. On top of the read
 path, :func:`daily_total` turns one day's entries into the honest daily total —
 calories and the key macronutrients, per meal and per day, with unknowns carried
-rather than dropped.
+rather than dropped. :func:`week_total` composes seven of those days into the
+honest weekly digest under the same rule: a nutrient is only known for the week
+when every one of the seven days knows it — known days are never summed as if
+the week were complete while a day is unknown.
 
 The write surface is the one place an entry may be written, so that every row in
 the diary's table can later answer "where did this number come from" with a
@@ -55,7 +58,7 @@ from dataclasses import dataclass, field
 # of the write-helper names tests/test_store.py refuses to see on foodcore.store),
 # so it rides in under a private alias.
 from dataclasses import replace as _replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -74,6 +77,7 @@ __all__ = [
     "DailyTotal",
     "Entry",
     "MealTotal",
+    "WeekTotal",
     "add_entry",
     "add_imported",
     "daily_total",
@@ -82,9 +86,10 @@ __all__ = [
     "init_db",
     "load_entries",
     "record_use",
+    "week_total",
 ]
 
-# --- the read path: one ISO-8601 day of entries, and the honest daily total ---
+# --- the read path: a day of entries, the honest daily total, the honest week ---
 
 #: The diary file when the host owns persistence but passes no path of its own:
 #: the checkout's ``data/`` directory, next to the reference dataset file.
@@ -242,6 +247,31 @@ def _entry_label(entry: Entry) -> str:
     return f"{entry.meal}:{entry.food}" if entry.food else entry.meal
 
 
+def _derive_sum(value: float, unit: str, provs: Sequence[Provenance]) -> Resolved:
+    """The provenance of a summed total, derived the way a recipe total's is.
+
+    Both rollups in this module sum values that already carry provenance — a
+    day's contributing entries, a week's contributing days — and both derive
+    the sum the same way: ``internal`` as the source, a ``calc(...)`` composite
+    of the contributors, the weakest method capped at ``calculated``, and the
+    mean contributor confidence.
+    """
+    source_id = "calc(" + ",".join(sorted({f"{p.source}:{p.source_id}" for p in provs})) + ")"
+    resolved = _derive(
+        value,
+        unit,
+        METHOD_CALCULATED,
+        provs,
+        source="internal",
+        source_id=source_id,
+    )
+    mean_confidence = sum(float(p.confidence) for p in provs) / len(provs)
+    return _replace(
+        resolved,
+        provenance=_replace(resolved.provenance, confidence=round(mean_confidence, 9)),
+    )
+
+
 def _nutrient_total(nutrient: str, entries: Sequence[Entry]) -> NutrientTotal:
     """The honest total of one nutrient over one group of diary entries.
 
@@ -304,19 +334,10 @@ def _nutrient_total(nutrient: str, entries: Sequence[Entry]) -> NutrientTotal:
         )
 
     provs = [c.provenance for c in contributors]
-    source_id = "calc(" + ",".join(sorted({f"{p.source}:{p.source_id}" for p in provs})) + ")"
-    resolved = _derive(
+    resolved = _derive_sum(
         sum(c.value for c in contributors),
         unit,
-        METHOD_CALCULATED,
         provs,
-        source="internal",
-        source_id=source_id,
-    )
-    mean_confidence = sum(float(p.confidence) for p in provs) / len(provs)
-    resolved = _replace(
-        resolved,
-        provenance=_replace(resolved.provenance, confidence=round(mean_confidence, 9)),
     )
     return NutrientTotal(
         nutrient=nutrient,
@@ -361,6 +382,137 @@ def daily_total(day: str, entries: Sequence[Entry]) -> DailyTotal:
         totals={nid: _nutrient_total(nid, day_entries) for nid in DAILY_NUTRIENTS},
         meals=meals,
     )
+
+
+@dataclass(frozen=True)
+class WeekTotal:
+    """The honest weekly digest: seven daily totals and the week's own total.
+
+    ``days`` holds exactly seven :class:`DailyTotal` values, oldest first — the
+    seven days ending at ``end`` (inclusive). ``total`` is the week aggregate:
+    a :class:`DailyTotal` over the same reporting nutrients whose ``date`` names
+    the range as ``"<start>..<end>"`` and whose ``meals`` is empty (no per-meal
+    week breakdown).
+
+    The week keeps the daily honesty rule widened over the window: a nutrient
+    is ``Resolved`` for the week only when every one of the seven days resolved
+    it. A week with an unknown day is unknown for that nutrient — the known
+    days are never summed as if the week were complete.
+    """
+
+    start: str
+    end: str
+    days: tuple[DailyTotal, ...]
+    total: DailyTotal
+
+
+def _week_nutrient_total(nutrient: str, days: Sequence[DailyTotal]) -> NutrientTotal:
+    """One nutrient's honest week total: resolved only when all seven days are.
+
+    :func:`_nutrient_total` one level up. The contributing unit here is the
+    day, so coverage — and ``contributors``/``missing`` — is counted over the
+    seven days rather than over entries: ``completeness`` is the fraction of
+    days that resolved the nutrient, and a single unknown day makes the week
+    unknown for it (``partial_value`` then carries the sum of the known days,
+    biased low the same way a daily partial is).
+    """
+    unit = NUTRIENTS[nutrient].unit if nutrient in NUTRIENTS else "kcal"
+    day_totals = [day.totals[nutrient] for day in days]
+    resolved = [t for t in day_totals if t.resolved]
+    unresolved = [day for day, t in zip(days, day_totals) if isinstance(t.outcome, Unresolved)]
+
+    weighable_grams = float(len(days))
+    covered_grams = float(len(resolved))
+    completeness = covered_grams / weighable_grams if weighable_grams > 0 else 0.0
+    partial_value = round(sum(t.outcome.value for t in resolved), 9) if resolved else None
+
+    if unresolved:
+        if not sum(day.entry_count for day in days):
+            # Nothing was logged in the whole week — the empty-group answer,
+            # the week-level analogue of an empty day.
+            return NutrientTotal(
+                nutrient=nutrient,
+                unit=unit,
+                outcome=Unresolved(
+                    reason="no_entries",
+                    detail=(
+                        "no diary entries were logged for any day of the week, "
+                        f"so {nutrient} has no value"
+                    ),
+                ),
+                completeness=0.0,
+                covered_grams=0.0,
+                weighable_grams=weighable_grams,
+                contributors=(),
+                missing=tuple(day.date for day in days),
+            )
+        named = ", ".join(
+            f"{day.date} ({day.totals[nutrient].outcome.reason})" for day in unresolved
+        )
+        return NutrientTotal(
+            nutrient=nutrient,
+            unit=unit,
+            outcome=Unresolved(
+                reason="incomplete",
+                detail=(
+                    f"{nutrient}: only {completeness * 100:.1f}% of the week's days "
+                    f"have a value; unresolved: {named}"
+                ),
+            ),
+            completeness=completeness,
+            covered_grams=covered_grams,
+            weighable_grams=weighable_grams,
+            contributors=tuple(day.date for day, t in zip(days, day_totals) if t.resolved),
+            missing=tuple(day.date for day in unresolved),
+            partial_value=partial_value,
+        )
+
+    resolved_total = _derive_sum(
+        sum(t.outcome.value for t in resolved),
+        unit,
+        [t.outcome.provenance for t in resolved],
+    )
+    return NutrientTotal(
+        nutrient=nutrient,
+        unit=unit,
+        outcome=resolved_total,
+        completeness=completeness,
+        covered_grams=covered_grams,
+        weighable_grams=weighable_grams,
+        contributors=tuple(day.date for day in days),
+        missing=(),
+        partial_value=partial_value,
+    )
+
+
+def week_total(entries: Sequence[Entry], end_day: str | None = None) -> WeekTotal:
+    """Total the seven diary days ending at ``end_day`` (inclusive) — the weekly digest.
+
+    Pure, like :func:`daily_total`: the entries are passed in — the ones the
+    diary read path returned — and entries outside the window are ignored.
+    ``end_day`` defaults to today, so the window is ``end_day - 6 .. end_day``.
+    Each day is totalled with :func:`daily_total`, so an empty day is the
+    existing all-``no_entries`` day rather than a special case, and the week
+    rollup keeps the daily honesty rule over the window: for each nutrient, if
+    ANY of the seven days is ``Unresolved`` the week is ``Unresolved`` for it
+    too — known days are never summed as if the week were complete.
+    """
+    end_date = date.fromisoformat(end_day) if end_day is not None else date.today()
+    start_date = end_date - timedelta(days=6)
+    start = start_date.isoformat()
+    end = end_date.isoformat()
+    days = tuple(
+        daily_total((start_date + timedelta(days=offset)).isoformat(), entries)
+        for offset in range(7)
+    )
+    total = DailyTotal(
+        date=f"{start}..{end}",
+        entry_count=sum(day.entry_count for day in days),
+        unresolved_count=sum(day.unresolved_count for day in days),
+        totals={nid: _week_nutrient_total(nid, days) for nid in DAILY_NUTRIENTS},
+        meals={},
+    )
+    return WeekTotal(start=start, end=end, days=days, total=total)
 
 
 # --- the write surface: the diary's SQLite tables and their one writer path ---

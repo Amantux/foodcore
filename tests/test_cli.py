@@ -5,14 +5,19 @@ invented ids and weights — they exercise the importer's structure, not USDA's
 numbers, and nothing from them is ever shipped. (The REAL rows live in
 `tests/fixtures/usda_fdc_sample` and are asserted in `test_usda.py`.)
 """
+import json
 import os
+import re
+from datetime import date, timedelta
 
 import pytest
 
 from foodcore import load_dataset, rule_version
 from foodcore.cli import main
 from foodcore.diary import db as diary_store
+from foodcore.provenance import Provenance, Resolved, Unresolved
 from foodcore.sources.usda import UsdaImportError, load_fdc_csv
+from foodcore.store import Entry
 
 VERSION = rule_version("convert")
 
@@ -324,3 +329,150 @@ def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):
     assert "2026-11-27" in out
     assert "Herbal tea" in out
     assert "total: 0" in out
+
+
+# --- the diary week CLI ----------------------------------------------------
+#
+# `diary week` reads the card-stack JSON day diary (foodcore.store's read
+# path), NOT the SQLite log the other diary subcommands use, so these tests
+# seed the JSON file the way tests/test_store.py's read-path tests seed
+# entries_for/load_entries.
+
+#: One rendered day line: "2026-12-03: 1 entry, 400 kcal".
+DAY_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}: ")
+
+
+def _resolved(value: float, unit: str) -> Resolved:
+    return Resolved(
+        value=value,
+        unit=unit,
+        provenance=Provenance(
+            source="usda",
+            source_id="168893",
+            retrieved="2026-01-01",
+            method="measured",
+            version="nutrition/1",
+            confidence=0.95,
+            license="CC0-1.0",
+        ),
+    )
+
+
+def _macro_day(day: str, calories: float) -> Entry:
+    """One fully-known entry: calories plus the three macronutrients."""
+    return Entry(
+        date=day,
+        meal="lunch",
+        food="usda:168893",
+        amounts={
+            "calories": _resolved(calories, "kcal"),
+            "protein": _resolved(20.0, "g"),
+            "carbs": _resolved(50.0, "g"),
+            "fat": _resolved(10.0, "g"),
+        },
+    )
+
+
+def _unknown_entry(day: str) -> Entry:
+    """One entry whose nutrition is explicitly unknown — the honest case."""
+    return Entry(
+        date=day,
+        meal="dinner",
+        food="usda:169098",
+        amounts={},
+        unresolved=Unresolved(
+            reason="nutrient_not_reported",
+            detail="No composition for that food; give a food or a recipe.",
+        ),
+    )
+
+
+def _write_json_diary(path, entries: list[Entry]) -> None:
+    path.write_text(json.dumps([entry.to_dict() for entry in entries]), encoding="utf-8")
+
+
+def _seven_days_ending_today() -> list[str]:
+    today = date.today()
+    return [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
+
+
+def test_diary_week_prints_the_seven_day_card_over_a_seeded_json_diary(tmp_path, capsys):
+    days = _seven_days_ending_today()
+    diary = tmp_path / "diary.json"
+    _write_json_diary(diary, [_macro_day(day, 400.0) for day in days])
+
+    assert main(["diary", "week", "--db", str(diary)]) == 0
+
+    out = capsys.readouterr().out
+    assert out.splitlines() == [
+        f"week: {days[0]}..{days[-1]}",
+        *(f"{day}: 1 entry, 400 kcal" for day in days),
+        "",
+        "calories: 2800 kcal",
+        "protein: 140 g",
+        "carbs: 350 g",
+        "fat: 70 g",
+    ]
+
+
+def test_diary_week_excludes_a_day_eight_days_before_today(tmp_path, capsys):
+    days = _seven_days_ending_today()
+    outside = (date.today() - timedelta(days=8)).isoformat()
+    diary = tmp_path / "diary.json"
+    _write_json_diary(
+        diary, [_macro_day(day, 400.0) for day in days] + [_macro_day(outside, 9999.0)]
+    )
+
+    assert main(["diary", "week", "--db", str(diary)]) == 0
+
+    out = capsys.readouterr().out
+    day_lines = [line for line in out.splitlines() if DAY_LINE.match(line)]
+    # Exactly the seven day lines of the window — the older day is out.
+    assert len(day_lines) == 7
+    assert outside not in out
+    assert "9999" not in out
+
+
+def test_diary_week_renders_an_unknown_day_and_never_sums_it(tmp_path, capsys):
+    days = _seven_days_ending_today()
+    unknown_day = days[3]
+    diary = tmp_path / "diary.json"
+    _write_json_diary(
+        diary, [_macro_day(day, 400.0) for day in days] + [_unknown_entry(unknown_day)]
+    )
+
+    assert main(["diary", "week", "--db", str(diary)]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    # The mixed day is unknown, every clean day still shows its number...
+    assert f"{unknown_day}: 2 entries, unknown" in lines
+    for day in (days[0], days[1], days[2], days[4], days[5], days[6]):
+        assert f"{day}: 1 entry, 400 kcal" in lines
+    # ...and the week is unknown for every nutrient, never a sum of the
+    # known days standing in for the gap.
+    for nutrient in ("calories", "protein", "carbs", "fat"):
+        assert f"{nutrient}: unknown" in lines
+
+
+def test_diary_week_on_a_missing_diary_renders_the_all_unknown_card(tmp_path, capsys):
+    missing = tmp_path / "absent.json"
+
+    assert main(["diary", "week", "--db", str(missing)]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("week: ")
+    day_lines = [line for line in lines if DAY_LINE.match(line)]
+    assert len(day_lines) == 7
+    assert all(line.endswith("0 entries, unknown") for line in day_lines)
+    for nutrient in ("calories", "protein", "carbs", "fat"):
+        assert f"{nutrient}: unknown" in lines
+
+    # An empty list is the same empty diary as a missing file.
+    empty = tmp_path / "empty.json"
+    empty.write_text("[]", encoding="utf-8")
+
+    assert main(["diary", "week", "--db", str(empty)]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert all(line.endswith("0 entries, unknown") for line in lines if DAY_LINE.match(line))
+    assert "calories: unknown" in lines

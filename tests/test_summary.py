@@ -1,7 +1,7 @@
-"""The daily summary card: rendering the task-1 total into a printed block."""
-from foodcore.provenance import Provenance, Resolved
-from foodcore.store import Entry, daily_total
-from foodcore.summary import render_summary_card
+"""The summary cards: rendering the daily total and the weekly digest into printed blocks."""
+from foodcore.provenance import Provenance, Resolved, Unresolved
+from foodcore.store import Entry, daily_total, week_total
+from foodcore.summary import render_summary_card, render_week_card
 
 
 def _provenance(**overrides) -> Provenance:
@@ -82,6 +82,115 @@ def test_the_card_renders_an_empty_day_as_unknowns():
             "summary: 2026-12-03",
             "entries: 0",
             "unresolved: 0",
+            "",
+            "calories: unknown",
+            "protein: unknown",
+            "carbs: unknown",
+            "fat: unknown",
+        ]
+    )
+
+
+#: The seven days ending at 2026-12-03 (inclusive) — the week card's window.
+WEEK_DAYS = (
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29",
+    "2026-11-30",
+    "2026-12-01",
+    "2026-12-02",
+    "2026-12-03",
+)
+
+
+def _known_week():
+    """Seven days, one fully-known macro entry each, calories 300..900."""
+    return [
+        _macro_entry(
+            day, "lunch", "usda:168893",
+            calories=300.0 + 100.0 * index, protein=20.0, carbs=50.0, fat=10.0,
+        )
+        for index, day in enumerate(WEEK_DAYS)
+    ]
+
+
+def _unknown_entry(day: str, meal: str, food: str) -> Entry:
+    """One diary entry whose nutrition is explicitly unknown — the honest case."""
+    return Entry(
+        date=day,
+        meal=meal,
+        food=food,
+        amounts={},
+        unresolved=Unresolved(
+            reason="nutrient_not_reported",
+            detail="No composition for that food; give a food or a recipe.",
+        ),
+    )
+
+
+def test_the_week_card_renders_a_known_week():
+    card = render_week_card(week_total(_known_week(), end_day="2026-12-03"))
+
+    assert card == "\n".join(
+        [
+            "week: 2026-11-27..2026-12-03",
+            "2026-11-27: 1 entry, 300 kcal",
+            "2026-11-28: 1 entry, 400 kcal",
+            "2026-11-29: 1 entry, 500 kcal",
+            "2026-11-30: 1 entry, 600 kcal",
+            "2026-12-01: 1 entry, 700 kcal",
+            "2026-12-02: 1 entry, 800 kcal",
+            "2026-12-03: 1 entry, 900 kcal",
+            "",
+            "calories: 4200 kcal",
+            "protein: 140 g",
+            "carbs: 350 g",
+            "fat: 70 g",
+        ]
+    )
+
+
+def test_the_week_card_renders_an_empty_day_as_unknown():
+    entries = [entry for entry in _known_week() if entry.date != "2026-11-29"]
+
+    card = render_week_card(week_total(entries, end_day="2026-12-03"))
+
+    assert card == "\n".join(
+        [
+            "week: 2026-11-27..2026-12-03",
+            "2026-11-27: 1 entry, 300 kcal",
+            "2026-11-28: 1 entry, 400 kcal",
+            "2026-11-29: 0 entries, unknown",
+            "2026-11-30: 1 entry, 600 kcal",
+            "2026-12-01: 1 entry, 700 kcal",
+            "2026-12-02: 1 entry, 800 kcal",
+            "2026-12-03: 1 entry, 900 kcal",
+            "",
+            "calories: unknown",
+            "protein: unknown",
+            "carbs: unknown",
+            "fat: unknown",
+        ]
+    )
+
+
+def test_the_week_card_renders_a_day_with_an_unknown_entry_as_unknown():
+    entries = _known_week() + [
+        _unknown_entry("2026-12-01", "dinner", "usda:169098"),
+    ]
+
+    card = render_week_card(week_total(entries, end_day="2026-12-03"))
+
+    assert card == "\n".join(
+        [
+            "week: 2026-11-27..2026-12-03",
+            "2026-11-27: 1 entry, 300 kcal",
+            "2026-11-28: 1 entry, 400 kcal",
+            "2026-11-29: 1 entry, 500 kcal",
+            "2026-11-30: 1 entry, 600 kcal",
+            "2026-12-01: 2 entries, unknown",
+            "2026-12-02: 1 entry, 800 kcal",
+            "2026-12-03: 1 entry, 900 kcal",
             "",
             "calories: unknown",
             "protein: unknown",

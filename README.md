@@ -357,6 +357,32 @@ callers use.
 `app/diary/persistence.py` elsewhere — it is private. Future diary features
 (export tokens, receipts, re-log, favourites) import the store.**
 
+The diary's JSON card stack — `foodcore.store`'s read path (`entries_for` →
+`daily_total`) and `foodcore.summary`'s `render_summary_card` — totals a day
+with unknowns carried rather than summed as zero. The weekly digest composes
+the same rule over seven days: `foodcore.store.week_total(entries,
+end_day=None)` returns a `WeekTotal` — the seven daily totals ending at
+`end_day` (default today), oldest first, plus the week aggregate — and
+`foodcore.summary.render_week_card` prints it. If any of the seven days is
+unknown for a nutrient, the week is unknown for that nutrient: known days are
+never summed as if the week were complete, and an empty day is unknown, not
+zero.
+
+The CLI prints the same card through the same two functions:
+
+```bash
+python3 -m foodcore.cli diary week                          # the store's own data/diary.json
+python3 -m foodcore.cli diary week --db /config/mymeal/diary.json
+```
+
+`week`'s `--db` points at the **card stack's JSON day diary** — the file
+`foodcore.store` reads — **not** the SQLite log the other `diary` subcommands
+(`add` / `list` / `edit` / `delete` / `import`) read; the two diary stores are
+separate by design (`docs/diary-store-audit.md`), and this command does not
+bridge them. It prints the seven day lines and the week totals, and a day
+unknown for a nutrient makes the week unknown for that nutrient — never a sum
+of the known days standing in for the gap.
+
 ## Versioning
 
 - `foodcore.__version__` — the package version.
