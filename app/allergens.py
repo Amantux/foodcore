@@ -397,13 +397,26 @@ class Evidence:
     provenance: Provenance | None = None
 
     def describe(self) -> str:
-        where = f"{self.ingredient!r}" if self.ingredient else "the recipe"
-        what = f" matched {self.matched_term!r}" if self.matched_term else ""
-        why = f" ({self.note})" if self.note else ""
-        return (
-            f"{where}{what} → {self.contributes.value} "
-            f"via {self.rule_id} [{self.rule_version}]{why}"
-        )
+        """One plain sentence a screen reader can read aloud cleanly.
+
+        The machine trail (rule_id, rule_version, match_kind, provenance)
+        stays in the data fields; this is the human half of the same
+        evidence. A ruleset note folds in plainly when there is one.
+        """
+        where = (f'the ingredient "{self.ingredient}"'
+                 if self.ingredient else "the recipe")
+        term = self.matched_term
+        if self.contributes is AllergenState.CONTAINS:
+            body = (f"{where} contains {term}" if term
+                    else f"{where} contains the allergen")
+        elif self.contributes is AllergenState.MAY_CONTAIN:
+            body = (f"{where} may contain {term}" if term
+                    else f"{where} may contain the allergen")
+        elif self.contributes is AllergenState.UNKNOWN:
+            body = f"{where} could not be screened"
+        else:  # NO_KNOWN_INGREDIENT_IDENTIFIED — the coverage record
+            body = f"{where} shows no known ingredient identified"
+        return f"{body}. {self.note}" if self.note else body
 
 
 @dataclass(frozen=True)
@@ -451,9 +464,11 @@ class AllergenVerdict:
         return self.state in (AllergenState.MAY_CONTAIN, AllergenState.UNKNOWN)
 
     def explain(self) -> str:
-        lines = [f"{self.label}: {self.state}"]
-        lines += [f"  - {e.describe()}" for e in self.evidence]
-        return "\n".join(lines)
+        """One plain sentence: the label and the state.
+
+        The evidence detail lives in ``evidence`` (data), never repeated here.
+        """
+        return f"{self.label}: {self.state}"
 
     def __str__(self) -> str:  # pragma: no cover - human-facing only
         return f"{self.label}: {self.state}"
@@ -490,10 +505,8 @@ class ScreeningDecision:
         return self.allowed
 
     def reasons(self) -> tuple[str, ...]:
-        return tuple(
-            f"{v.label}: {v.state}" + (f" — {v.evidence[0].describe()}" if v.evidence else "")
-            for v in self.blocking
-        )
+        """Each blocking verdict as one plain sentence; detail is in evidence."""
+        return tuple(f"{v.label}: {v.state}" for v in self.blocking)
 
 
 @dataclass(frozen=True)
