@@ -196,14 +196,14 @@ def _volume_to_grams(amount: float, unit: str, food: FoodRecord,
             # (115 g) and nothing else. Picking one is a 39% silent error.
             return Unresolved(
                 "qualifier_required",
-                f"{food.description} publishes '{unit}' only as "
-                f"{', '.join(quals)} — these differ materially; say which",
+                f'{food.description} publishes "{unit}" only as '
+                f"{', '.join(quals)}; these differ materially, so say which",
                 options=tuple(ReaskOption("qualifier", q, q) for q in quals),
             )
         return Unresolved(
             "no_portion_record",
-            f"{food.provider} {food.source_id} ({food.description}) publishes no "
-            f"volume portion, so {unit} cannot be weighed",
+            f"{food.description} publishes no volume portion, "
+            f"so {unit} cannot be weighed",
         )
     g_per_ml, pid, conf = derived
     return (amount * VOLUME_ML[unit] * g_per_ml,
@@ -220,7 +220,7 @@ def _count_to_grams(amount: float, unit: str, size: str | None, food: FoodRecord
             available = sorted({x.size for x in food.sized_portions(unit) if x.size})
             return Unresolved(
                 "no_portion_record",
-                f"{food.description} has no '{size} {unit}' portion"
+                f'{food.description} has no "{size} {unit}" portion'
                 + (f"; published sizes: {', '.join(available)}" if available else ""),
             )
         return (amount * p.grams_per_unit,
@@ -251,14 +251,13 @@ def _count_to_grams(amount: float, unit: str, size: str | None, food: FoodRecord
     if sizes:
         return Unresolved(
             "size_required",
-            f"{food.description} publishes '{unit}' only by size "
+            f'{food.description} publishes "{unit}" only by size '
             f"({', '.join(sizes)}); say which one",
             options=tuple(ReaskOption("size", s, s) for s in sizes),
         )
     return Unresolved(
         "no_portion_record",
-        f"{food.provider} {food.source_id} ({food.description}) publishes no "
-        f"'{unit}' portion",
+        f'{food.description} publishes no "{unit}" portion',
     )
 
 
@@ -272,7 +271,7 @@ def _grams_to_count(grams: float, unit: str, size: str | None, food: FoodRecord,
     if p is None or p.grams_per_unit <= 0:
         return Unresolved(
             "no_portion_record",
-            f"{food.description} publishes no '{unit}' weight, so a count "
+            f'{food.description} publishes no "{unit}" weight, so a count '
             f"cannot be estimated from a mass",
         )
     return (grams / p.grams_per_unit,
@@ -300,14 +299,14 @@ def convert(amount: float, unit: str, to_unit: str, *,
     """
     if amount is None or amount <= 0:
         return Unresolved("nonpositive_amount",
-                          f"amount must be greater than zero, got {amount!r}")
+                          f"amount must be greater than zero, got {amount}")
 
     src = normalise_unit(unit)
     dst = normalise_unit(to_unit)
     if src is None:
-        return Unresolved("unknown_unit", f"unrecognised source unit {unit!r}")
+        return Unresolved("unknown_unit", f"unrecognised source unit {unit}")
     if dst is None:
-        return Unresolved("unknown_unit", f"unrecognised target unit {to_unit!r}")
+        return Unresolved("unknown_unit", f"unrecognised target unit {to_unit}")
 
     src_kind, dst_kind = unit_kind(src), unit_kind(dst)
 
@@ -325,8 +324,7 @@ def convert(amount: float, unit: str, to_unit: str, *,
     if food is None or dataset is None:
         return Unresolved(
             "food_required",
-            f"{src} -> {dst} depends on the ingredient (a cup of flour and a cup "
-            f"of honey differ by 2.7x); no food reference was supplied",
+            f"converting {src} to {dst} depends on the ingredient; name the food",
         )
 
     grams: float
@@ -348,7 +346,7 @@ def convert(amount: float, unit: str, to_unit: str, *,
             return got
         grams, gprov = got
     else:  # pragma: no cover - unit_kind only returns the four handled kinds
-        return Unresolved("unknown_unit", f"unhandled unit kind for {src!r}")
+        return Unresolved("unknown_unit", f"unhandled unit kind for {src}")
 
     if dst_kind == "mass":
         return Resolved(grams / MASS_G[dst], dst, _weaken(gprov, dst))
@@ -357,8 +355,8 @@ def convert(amount: float, unit: str, to_unit: str, *,
         if derived is None:
             return Unresolved(
                 "no_portion_record",
-                f"{food.provider} {food.source_id} ({food.description}) publishes no "
-                f"volume portion, so a mass cannot become {dst}",
+                f"{food.description} publishes no volume portion, "
+                f"so a mass cannot become {dst}",
             )
         g_per_ml, pid, conf = derived
         prov = _dataset_prov(dataset, food, pid, "calculated",
@@ -370,7 +368,7 @@ def convert(amount: float, unit: str, to_unit: str, *,
             return got
         count, cprov = got
         return Resolved(count, dst, _combine(gprov, cprov))
-    return Unresolved("unknown_unit", f"unhandled unit kind for {dst!r}")
+    return Unresolved("unknown_unit", f"unhandled unit kind for {dst}")
 
 
 def _weaken(prov: Provenance, _dst: str) -> Provenance:
@@ -641,7 +639,8 @@ def _as_convention(outcome, note: str):
 
 def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
                  package: PackageSize | None = None,
-                 qualifier: str | None = None) -> Resolved | Unresolved:
+                 qualifier: str | None = None,
+                 food_key: str | None = None) -> Resolved | Unresolved:
     """Resolve a written quantity ('2 cups flour') into `to_unit`.
 
     Food resolution is the dataset's confidence-tiered matcher, and a LOW match
@@ -662,10 +661,16 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
     refused answers the re-ask. It affects the volume->grams path ONLY; a
     package question ignores it. Sizes re-ask through the text itself ('3
     small onions'), so there is no size parameter here.
+
+    `food_key` is the food-name analogue of `qualifier`: the entry point that
+    refused with `ambiguous_food` options accepts a tapped option's `value`
+    back. A tapped key is an explicit human choice, so it bypasses the matcher
+    and the household convention entirely; a key in no dataset refuses with
+    `unknown_food` naming the key — never a silent fallback to the text.
     """
     parsed = parse_quantity(text)
     if parsed.amount is None:
-        return Unresolved("no_quantity", f"no leading quantity found in {text!r}")
+        return Unresolved("no_quantity", f'no amount found at the start of "{text}"')
 
     unit = parsed.unit
     # Same-dimension conversions are physics, not food science. Try that before
@@ -680,12 +685,25 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
     if dataset is None:
         return Unresolved(
             "no_dataset",
-            "no reference dataset is loaded, so a food-specific conversion "
-            "cannot be justified; load one or convert between like units",
+            "a food-specific conversion needs the reference dataset; load "
+            "one, or convert between like units",
         )
 
     food: FoodRecord | None = None
-    if parsed.food_text:
+    if food_key is not None:
+        # A tapped option's value is an explicit human choice: it IS the food,
+        # so resolve_food and the household convention are bypassed entirely.
+        # A key in no dataset refuses — never a silent fallback to the text.
+        rec = dataset.food_record(food_key)
+        if rec is None:
+            return Unresolved(
+                "unknown_food",
+                f"no food with key {food_key!r} in the reference dataset",
+            )
+        food = rec
+        if unit is None:
+            unit = "piece"        # count default, mirroring the confident-match path
+    elif parsed.food_text:
         match = dataset.resolve_food(parsed.food_text)
         # Only when the catalogue could not decide: a bare cooking word
         # ("flour", "milk") is ambiguous as DATA and unambiguous as LANGUAGE.
@@ -698,7 +716,7 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
                 if unit is None:
                     unit = "piece"
                 if unit is None:
-                    return Unresolved("unknown_unit", f"no unit found in {text!r}")
+                    return Unresolved("unknown_unit", f'no unit found in "{text}"')
                 out = convert(parsed.amount, unit, to_unit, food=food,
                               dataset=dataset, size=parsed.size, package=package,
                               qualifier=qualifier)
@@ -706,13 +724,12 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
         if not match.candidates:
             return Unresolved(
                 "unknown_food",
-                f"no food in the reference dataset matches {parsed.food_text!r}",
+                f'no food in the reference dataset matches "{parsed.food_text}"',
             )
         if not match.confident:
             return Unresolved(
                 "ambiguous_food",
-                f"{parsed.food_text!r} matches several distinct foods; say which: "
-                f"{match.describe()}",
+                f'"{parsed.food_text}" matches several foods; choose one:',
                 # The option VALUE is the food KEY, not the source_id:
                 # portion_grams, food_record and food all take the key, so a
                 # host re-asks with opt.value and never parses the sentence
@@ -725,7 +742,7 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
         if unit is None:
             unit = "piece"        # '3 onions'
     if unit is None:
-        return Unresolved("unknown_unit", f"no unit found in {text!r}")
+        return Unresolved("unknown_unit", f'no unit found in "{text}"')
 
     return convert(parsed.amount, unit, to_unit, food=food, dataset=dataset,
                    size=parsed.size, package=package, qualifier=qualifier)

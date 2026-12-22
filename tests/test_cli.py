@@ -6,6 +6,7 @@ numbers, and nothing from them is ever shipped. (The REAL rows live in
 `tests/fixtures/usda_fdc_sample` and are asserted in `test_usda.py`.)
 """
 import os
+import sqlite3
 
 import pytest
 
@@ -255,6 +256,100 @@ def test_info_on_a_missing_dataset_exits_nonzero(tmp_path, capsys):
 
     assert code == 1
     assert "absent.sqlite" in capsys.readouterr().err
+
+
+# --- the check verb --------------------------------------------------------
+
+def test_check_on_a_valid_built_dataset_is_clean(tmp_path, capsys):
+    export = write_fdc_export(tmp_path / "export")
+    out = tmp_path / "fc.sqlite"
+    main(["build-usda", "--fdc-dir", str(export), "--out", str(out),
+          "--dataset-version", "April 2025", "--retrieved", "2025-04-01"])
+    capsys.readouterr()  # the build reported what it wrote
+
+    code = main(["check", "--dataset", str(out)])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    # The all-clear is ONE line of its own — no finding lines, no silence.
+    lines = captured.out.strip().splitlines()
+    assert len(lines) == 1
+    assert "conformant" in lines[0]
+    assert captured.err == ""
+
+
+def test_check_on_a_mutated_file_reports_structure_findings(tmp_path, capsys):
+    export = write_fdc_export(tmp_path / "export")
+    out = tmp_path / "fc.sqlite"
+    main(["build-usda", "--fdc-dir", str(export), "--out", str(out),
+          "--dataset-version", "April 2025", "--retrieved", "2025-04-01"])
+    capsys.readouterr()  # the build reported what it wrote
+
+    conn = sqlite3.connect(str(out))
+    try:
+        conn.execute("ALTER TABLE food RENAME COLUMN tokens TO tokens_x")
+        conn.commit()
+    finally:
+        conn.close()
+
+    code = main(["check", "--dataset", str(out)])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "structure" in captured.out
+    assert captured.err == ""
+
+
+def test_check_on_a_missing_dataset_exits_nonzero(tmp_path, capsys):
+    code = main(["check", "--dataset", str(tmp_path / "absent.sqlite")])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.startswith("foodcore:")
+    assert "absent.sqlite" in err
+    assert "Traceback" not in err
+
+
+def test_check_with_nothing_configured_checks_the_bundled_minimal(
+        monkeypatch, capsys):
+    """Resolution falls back to the bundled minimal dataset.
+
+    The bundled payload currently ships a KNOWN record_count over-promise
+    (one food row, record_count 10) — pinned in test_datasets.py by the
+    card that introduced the gate, which chose to surface it rather than
+    edit shipped data. So until the payload is fixed the fallback check
+    exits 1 with exactly that finding naming the bundled provider; when
+    the payload is fixed, this flips to exit 0 with the all-clear line.
+    """
+    from foodcore.datasets import DATASET_ENV_VAR
+
+    monkeypatch.delenv(DATASET_ENV_VAR, raising=False)
+
+    code = main(["check"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "record_count_mismatch" in captured.out
+    assert "internal" in captured.out
+
+
+def test_check_honours_the_dataset_env_var(tmp_path, capsys, monkeypatch):
+    """The env resolution is load_dataset's: with FOODCORE_DATASET set and
+    no --dataset, that file is the one checked."""
+    from foodcore.datasets import DATASET_ENV_VAR
+
+    export = write_fdc_export(tmp_path / "export")
+    out = tmp_path / "fc.sqlite"
+    main(["build-usda", "--fdc-dir", str(export), "--out", str(out),
+          "--dataset-version", "April 2025", "--retrieved", "2025-04-01"])
+    capsys.readouterr()  # the build reported what it wrote
+
+    monkeypatch.setenv(DATASET_ENV_VAR, str(out))
+
+    code = main(["check"])
+
+    assert code == 0
+    assert "conformant" in capsys.readouterr().out
 
 
 # --- the diary CLI --------------------------------------------------------

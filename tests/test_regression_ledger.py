@@ -176,6 +176,22 @@ LEDGER = [
         ),
     ),
     Regression(
+        pr="#40",
+        idea="idea 316",
+        invariant=(
+            "every human-readable string foodcore returns — the "
+            "Unresolved.detail of a refusal and the describe()/explain()/"
+            "reasons() prose of the evidence and verdict types — is one "
+            "plain sentence a screen reader can read aloud cleanly; machine "
+            "identifiers (source keys, rule ids, rule versions, scores, "
+            "bracketed states, repr quotes, arrows) live only in data fields"
+        ),
+        guard=(
+            "tests/test_refusal_strings.py::"
+            "test_no_detail_contains_a_machine_artifact"
+        ),
+    ),
+    Regression(
         pr="#39",
         idea="idea 349",
         invariant=(

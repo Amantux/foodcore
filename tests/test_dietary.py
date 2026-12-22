@@ -191,7 +191,9 @@ def test_advisory_diets_are_never_certified(diet):
     assert v.advisory, diet
     assert v.certified is False
     assert "nformational" in v.advisory or "cross-contact" in v.advisory
-    assert "informational" in v.explain().lower()
+    # The caveat wording is a data field on the verdict (asserted above), not
+    # prose inside explain() — which is now one plain sentence; the read-aloud
+    # guard lives in tests/test_refusal_strings.py.
 
 
 def test_non_advisory_diets_can_be_certified():
