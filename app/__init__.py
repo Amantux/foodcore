@@ -24,11 +24,15 @@ The deal with a host app, in four sentences:
 Public surface (everything else is private)::
 
     from foodcore import (
-        Provenance, Resolved, Unresolved, Outcome,   # the contract
+        Provenance, Resolved, Unresolved, ReaskOption, Outcome,   # the contract
         SourceRecord,                                # dataset registry, plain data
         Dataset, load_dataset, build_dataset,        # reference data
         FoodRow, FoodRecord, Portion, FoodMatch,     # its record types
         rule_version, __version__,                   # versioning
+        verify_export_token, TokenStore,             # export tokens — the
+        full_delete, redact_secrets,                 # host-facing contract
+        ExportTokenError, MalformedTokenError,       # (README: "Export
+        OK, EXPIRED, INVALID, REVOKED,               # tokens")
     )
     from foodcore import convert, nutrition, allergens, dietary  # the engines
 
@@ -48,6 +52,7 @@ from .datasets import (
     FoodRecord,
     FoodRow,
     Portion,
+    SCHEMA_VERSION,
     build_dataset,
     load_dataset,
 )
@@ -57,11 +62,29 @@ from .provenance import (
     SOURCES,
     Outcome,
     Provenance,
+    ReaskOption,
     Resolved,
     Unresolved,
     VocabularyError,
 )
+from .redact import REDACTED, redact_secrets
 from .registry import SourceRecord
+from .token_store import (
+    FullDeleteReceipt,
+    TokenStore,
+    TokenStoreError,
+    full_delete,
+    token_fingerprint,
+    verify_export_token,
+)
+from .tokens import (
+    EXPIRED,
+    INVALID,
+    OK,
+    REVOKED,
+    ExportTokenError,
+    MalformedTokenError,
+)
 
 #: The package version. Bumped on release; ``rule_version`` derives the
 #: algorithm versions that end up in ``Provenance.version`` from it, so a host
@@ -88,10 +111,12 @@ except Exception:                           # pragma: no cover
 RULE_EPOCH = 1
 
 #: Dataset files declare the schema they were built with; a Dataset refuses to
-#: open one built for a different schema rather than mis-reading it.
-#: 2 — portion rows carry size/qualifier/amount, so "cup, chopped" and
-#: "cup, sliced" stay distinct instead of colliding on one measure name.
-DATASET_SCHEMA_VERSION = 3
+#: open one built for a different schema rather than mis-reading it. The number
+#: is DERIVED from foodcore.datasets.SCHEMA_VERSION — the single declaration,
+#: where the version history lives — so a bump changes that literal alone and
+#: never a second copy here. The ledger test in tests/test_datasets.py proves
+#: the public constant, the loader's check and the builder's stamp agree.
+DATASET_SCHEMA_VERSION = SCHEMA_VERSION
 
 
 def rule_version(kind: str) -> str:
@@ -132,6 +157,7 @@ __all__ = [
     "Provenance",
     "Resolved",
     "Unresolved",
+    "ReaskOption",
     "Outcome",
     "VocabularyError",
     "SOURCES",
@@ -152,4 +178,19 @@ __all__ = [
     "RULE_EPOCH",
     "DATASET_SCHEMA_VERSION",
     "rule_version",
+    # export tokens — the host-facing contract (README: "Export tokens")
+    "verify_export_token",
+    "TokenStore",
+    "TokenStoreError",
+    "full_delete",
+    "FullDeleteReceipt",
+    "token_fingerprint",
+    "ExportTokenError",
+    "MalformedTokenError",
+    "OK",
+    "EXPIRED",
+    "INVALID",
+    "REVOKED",
+    "redact_secrets",
+    "REDACTED",
 ]

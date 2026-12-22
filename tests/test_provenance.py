@@ -2,6 +2,7 @@
 its ENFORCEMENT is tested, not just its happy path. Each rejection test would
 pass vacuously if the guard were removed, so they assert the raise explicitly.
 """
+import base64
 import dataclasses
 
 import pytest
@@ -9,12 +10,16 @@ import pytest
 from foodcore.provenance import (
     LICENSES,
     METHODS,
+    REASK_KINDS,
     SOURCES,
     Provenance,
+    ReaskOption,
     Resolved,
     Unresolved,
     VocabularyError,
 )
+from foodcore.token_store import token_fingerprint
+from foodcore.tokens import TOKEN_SHAPE
 
 
 def prov(**kw) -> Provenance:
@@ -97,6 +102,111 @@ def test_version_is_required():
         prov(version="  ")
 
 
+def test_version_within_bounds_is_accepted():
+    # The bound is inclusive at 128 characters: a normal version like
+    # "convert/1" and a maximal one both construct fine.
+    assert prov(version="convert/1").version == "convert/1"
+    assert prov(version="x" * 128).version == "x" * 128
+
+
+def test_version_over_length_is_rejected():
+    # A version is what lets a stored value be traced; an unbounded one could
+    # be stuffed with anything, so it is capped.
+    with pytest.raises(ValueError, match="at most 128"):
+        prov(version="v/" + "x" * 128)
+
+
+def test_source_id_over_length_is_rejected():
+    with pytest.raises(ValueError, match="at most 128"):
+        prov(source_id="x" * 129)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["convert/1\n", "convert/1\r", "convert/1\x00", "convert/1\x7f", "convert/1\x85"],
+)
+def test_version_with_control_character_is_rejected(bad):
+    # C0 (<0x20) and C1 (0x7F-0x9F) control characters must not reach a version.
+    with pytest.raises(ValueError, match="control character"):
+        prov(version=bad)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["168893\n", "168893\x00", "168893\x7f", "168893\x9f"],
+)
+def test_source_id_with_control_character_is_rejected(bad):
+    with pytest.raises(ValueError, match="control character"):
+        prov(source_id=bad)
+
+
+# --- credential-shaped values are refused (fail closed) --------------------
+
+def _token_shaped() -> str:
+    """A value with the documented token shape, assembled at runtime so no
+    credential-shaped literal exists in this file (the tests/test_redact.py
+    convention). Segment lengths clear the minima baked into
+    ``foodcore.tokens.TOKEN_SHAPE``: nonce >=22, expiry >=8, mac >=43."""
+
+    def seg(fill: bytes) -> str:
+        return base64.urlsafe_b64encode(fill).decode().rstrip("=")
+
+    return ".".join([seg(b"n" * 22), seg(b"e" * 8), seg(b"m" * 43)])
+
+
+def test_the_runtime_built_value_is_really_token_shaped():
+    # Pins the fixture against the single source of truth: if the shape ever
+    # changes, these tests must keep testing a real token, not a lookalike.
+    assert TOKEN_SHAPE.search(_token_shaped())
+
+
+def test_token_shaped_source_id_is_rejected():
+    # A raw token stamped into source_id would serialize into persisted and
+    # exported provenance and become recoverable credential material, so the
+    # stamp seam refuses it outright.
+    shaped = _token_shaped()
+    with pytest.raises(ValueError) as raised:
+        prov(source_id=shaped)
+    message = str(raised.value)
+    assert "source_id" in message
+    assert "token_fingerprint" in message  # points at the sanctioned way
+    assert shaped not in message           # the refusal must not become a leak
+    for segment in shaped.split("."):
+        assert segment not in message
+
+
+def test_token_shaped_version_is_rejected():
+    shaped = _token_shaped()
+    with pytest.raises(ValueError) as raised:
+        prov(version=shaped)
+    message = str(raised.value)
+    assert "version" in message
+    assert "token_fingerprint" in message
+    assert shaped not in message
+    for segment in shaped.split("."):
+        assert segment not in message
+
+
+def test_token_shaped_retrieved_is_rejected():
+    # ``retrieved`` is the last free-text member of the serialized provenance
+    # dict, so it gets the same refusal as ``source_id`` and ``version``.
+    shaped = _token_shaped()
+    with pytest.raises(ValueError) as raised:
+        prov(retrieved=shaped)
+    message = str(raised.value)
+    assert "retrieved" in message
+    assert shaped not in message
+
+
+def test_fingerprint_shaped_source_id_is_still_accepted():
+    # The sanctioned way to name a token in provenance is its one-way
+    # fingerprint (16 hex) — never the token itself, and not blocked by the
+    # credential-shaped refusal.
+    fingerprint = token_fingerprint("n0nce-urlsafe-string")
+    assert len(fingerprint) == 16
+    assert prov(source_id=fingerprint).source_id == fingerprint
+
+
 def test_source_id_may_be_empty_for_internal_defaults():
     assert prov(source="internal", source_id="", license="internal").source_id == ""
 
@@ -168,6 +278,81 @@ def test_status_discriminates_without_inspecting_keys():
     assert resolved.resolved is True
     assert unresolved.to_dict()["status"] == "unresolved"
     assert unresolved.resolved is False
+
+
+# --- ReaskOption: a refusal can carry the choices that would fix it -------
+
+def test_every_declared_reask_kind_is_accepted():
+    for kind in REASK_KINDS:
+        assert ReaskOption(kind=kind, label="l", value="v").kind == kind
+
+
+def test_reask_option_round_trips_to_dict():
+    opt = ReaskOption(kind="size", label="1 cup, chopped", value="cup, chopped")
+    assert opt.to_dict() == {
+        "kind": "size",
+        "label": "1 cup, chopped",
+        "value": "cup, chopped",
+    }
+
+
+def test_reask_option_is_frozen():
+    # A published choice describes something the dataset already decided;
+    # mutating one after the fact is always a bug.
+    opt = ReaskOption(kind="food", label="Tomato", value="usda:170000")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        opt.value = "usda:99999"
+
+
+@pytest.mark.parametrize("bad", ["", "   "])
+def test_reask_option_requires_a_label(bad):
+    # The label is what the host displays for the choice; an unlabelled
+    # option can be sent but not shown, so it is not an option.
+    with pytest.raises(ValueError):
+        ReaskOption(kind="size", label=bad, value="cup")
+
+
+@pytest.mark.parametrize("bad", ["", "   "])
+def test_reask_option_requires_a_value(bad):
+    # The value is the exact argument the caller passes back to re-ask;
+    # without it the choice can be displayed but not acted on.
+    with pytest.raises(ValueError):
+        ReaskOption(kind="qualifier", label="chopped", value=bad)
+
+
+@pytest.mark.parametrize("bad", ["volume", "", None, 42])
+def test_unknown_reask_kind_is_rejected(bad):
+    # A kind outside the closed set would let a refusal offer a choice no
+    # engine accepts back. VocabularyError IS a ValueError, so callers can
+    # branch on either.
+    with pytest.raises(ValueError):
+        ReaskOption(kind=bad, label="l", value="v")
+
+
+def test_unresolved_options_default_to_empty_and_stay_out_of_the_dict():
+    u = Unresolved(reason="r", detail="d")
+    assert u.options == ()
+    # Additive contract: a refusal with no published choices must serialize
+    # exactly as it always has, or existing dict consumers see a new key.
+    assert "options" not in u.to_dict()
+
+
+def test_unresolved_carries_options_in_order_through_to_dict():
+    first = ReaskOption(kind="qualifier", label="chopped", value="chopped")
+    second = ReaskOption(kind="size", label="1 cup", value="cup")
+    u = Unresolved(
+        reason="no_portion_data",
+        detail="Say which cup.",
+        options=(first, second),
+    )
+    assert u.to_dict()["options"] == [first.to_dict(), second.to_dict()]
+
+
+def test_unresolved_options_must_be_reask_options():
+    # MUTATION GUARD. Options are data a host acts on; free text or dicts
+    # here would put the guess back where the contract removed it.
+    with pytest.raises(ValueError):
+        Unresolved(reason="r", detail="d", options=("chopped",))
 
 
 # --- licences compose; the vocabulary stays closed -------------------------

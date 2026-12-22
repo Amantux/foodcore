@@ -64,7 +64,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Sequence
 
-from .provenance import Outcome, Provenance, Resolved, Unresolved
+from .provenance import Outcome, Provenance, ReaskOption, Resolved, Unresolved
 from .registry import SourceRecord
 from .units import VOLUME_ML, measure_key, tokenise
 
@@ -94,7 +94,11 @@ _BUNDLED_RESOURCE = "bundled.json"
 #    export and pin foodcore by SHA — so moving the SHA without rebuilding is
 #    the normal way to hit it, not an exotic one. A stored key the reader cannot
 #    name is a schema break whatever the columns say.
-_SCHEMA_VERSION = 3
+#
+# This is the single declaration: foodcore.DATASET_SCHEMA_VERSION is derived
+# from here, so a bump changes this literal alone (the ledger test in
+# tests/test_datasets.py proves the two stay coherent).
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -255,24 +259,36 @@ class FoodRecord:
     def states(self) -> frozenset[str]:
         return frozenset(s for s in STATES if s in self.tokens)
 
-    def portion(self, measure: str, size: str | None = None) -> Portion | None:
-        """Best portion for `measure` (+ `size` when given), or None.
+    def portion(self, measure: str, size: str | None = None,
+                *, qualifier: str | None = None) -> Portion | None:
+        """Best portion for `measure` (+ `size` and `qualifier` when given), or None.
 
-        **Only UNQUALIFIED rows are eligible.** This is the refuse-rather-than-
-        fabricate rule applied to portion selection, and it is not fussiness:
-        onions publish "cup, chopped" 160 g and "cup, sliced" 115 g and no plain
-        cup, cream publishes "cup, whipped" 120 g and "cup, fluid" 238 g, and
-        cheddar publishes shredded 113 g / diced 132 g / melted 244 g. Letting a
-        bare "1 cup" pick whichever row sorts first is a silent 2x error, so a
-        bare "1 cup onion" is treated as genuinely under-specified instead (see
-        `qualified_portions`).
+        By default **only UNQUALIFIED rows are eligible.** This is the
+        refuse-rather-than-fabricate rule applied to portion selection, and it
+        is not fussiness: onions publish "cup, chopped" 160 g and "cup, sliced"
+        115 g and no plain cup, cream publishes "cup, whipped" 120 g and "cup,
+        fluid" 238 g, and cheddar publishes shredded 113 g / diced 132 g /
+        melted 244 g. Letting a bare "1 cup" pick whichever row sorts first is
+        a silent 2x error, so a bare "1 cup onion" is treated as genuinely
+        under-specified instead (see `qualified_portions`).
+
+        The caller may also name the modifier: with `qualifier` given, only
+        rows published with exactly that qualifier are eligible. The
+        refuse-rather-than-guess rule still holds — the choice comes from the
+        caller, not from row order — this just lets a refusal's published
+        options be passed back through the same entry point.
 
         Ties break on seq_num then source_id, so the answer is stable across
         loads rather than dependent on row order.
         """
-        same = [p for p in self.portions
-                if p.measure == measure and p.gram_weight > 0 and not p.qualifier
-                and p.size == size]
+        if qualifier is None:
+            same = [p for p in self.portions
+                    if p.measure == measure and p.gram_weight > 0
+                    and not p.qualifier and p.size == size]
+        else:
+            same = [p for p in self.portions
+                    if p.measure == measure and p.gram_weight > 0
+                    and p.qualifier == qualifier and p.size == size]
         if not same:
             return None
         return sorted(same, key=lambda p: (p.seq_num if p.seq_num is not None else 9999,
@@ -388,11 +404,11 @@ class Dataset:
                 f"{raw_version!r}, which is not a number. Rebuild it with "
                 "`python3 -m foodcore.cli build-usda`."
             ) from None
-        if self._schema_version != _SCHEMA_VERSION:
+        if self._schema_version != SCHEMA_VERSION:
             raise DatasetError(
                 f"{self._describe()} was built with dataset schema "
                 f"{self._schema_version}, but this foodcore reads schema "
-                f"{_SCHEMA_VERSION}. Rebuild it with "
+                f"{SCHEMA_VERSION}. Rebuild it with "
                 "`python3 -m foodcore.cli build-usda`, or upgrade foodcore."
             )
         self._sources = self._read_sources()
@@ -686,7 +702,9 @@ class Dataset:
 
     # -- the provenance-bearing lookups ----------------------------------
 
-    def portion_grams(self, food_key: str, measure: str, *, version: str) -> Outcome:
+    def portion_grams(self, food_key: str, measure: str, *, version: str,
+                      qualifier: str | None = None,
+                      size: str | None = None) -> Outcome:
         """Grams for ONE household measure of a food, with provenance.
 
         ``version`` is the caller's rule version (``foodcore.rule_version(…)``)
@@ -695,11 +713,17 @@ class Dataset:
         Refuses the under-specified cases rather than picking a row: a food that
         publishes only "cup, chopped" and "cup, sliced" has no plain cup, and a
         food that publishes only small/medium/large pieces has no plain piece.
+
+        This is the re-ask contract: every option a refusal returns comes back
+        here as ``qualifier=``/``size=``, and the ``Resolved`` carries the same
+        provenance/version stamping as any other portion_grams answer. The
+        defaults keep today's behavior: a refusal is never silently answered.
         """
         wanted = measure_key(measure)
         rows = self._query(_FOOD_SELECT + " WHERE key = ?", (food_key,))
         record = self._record(rows[0], measure=wanted) if rows else None
-        chosen = record.portion(wanted) if record is not None else None
+        chosen = (record.portion(wanted, size, qualifier=qualifier)
+                  if record is not None else None)
         if chosen is None:
             return self._no_portion(record, food_key, measure, wanted)
         return Resolved(
@@ -722,8 +746,16 @@ class Dataset:
                         f"{record.description} publishes {measure!r} only as "
                         f"{', '.join(quals)} — these differ materially; say which"
                     ),
+                    options=tuple(ReaskOption("qualifier", q, q) for q in quals),
                 )
-            sizes = sorted({p.size for p in record.sized_portions(wanted) if p.size})
+            # Only rows a re-ask can actually resolve become size options:
+            # portion() matches unqualified rows only, so a qualified+sized row
+            # would publish a choice the caller can never answer. The same
+            # filtered list feeds the detail sentence and the options, so the
+            # two can never disagree.
+            sized = [p for p in record.sized_portions(wanted)
+                     if p.size and not p.qualifier]
+            sizes = sorted({p.size for p in sized})
             if sizes:
                 return Unresolved(
                     reason="size_required",
@@ -731,6 +763,7 @@ class Dataset:
                         f"{record.description} publishes {measure!r} only by size "
                         f"({', '.join(sizes)}); say which one"
                     ),
+                    options=tuple(ReaskOption("size", s, s) for s in sizes),
                 )
         return Unresolved(
             reason="no_portion_data",
@@ -992,7 +1025,7 @@ def _write(conn: sqlite3.Connection, records: _Records) -> dict[str, int]:
     conn.executescript(_SCHEMA)
     conn.executemany(
         "INSERT INTO meta (key, value) VALUES (?, ?)",
-        [("schema_version", str(_SCHEMA_VERSION)), ("builder", records.builder)],
+        [("schema_version", str(SCHEMA_VERSION)), ("builder", records.builder)],
     )
     conn.executemany(
         "INSERT INTO source (provider, dataset_version, retrieved_at, license, "

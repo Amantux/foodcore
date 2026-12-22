@@ -21,6 +21,8 @@ The composition order is load-bearing:
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Mapping
@@ -28,6 +30,42 @@ from typing import Mapping
 from . import allergens_v1, dietary_v1, text_v1
 
 CUSTOM_PREFIX = "custom:"
+
+#: Boundary limits for user-named custom exclusions: at most this many terms,
+#: each at most this many characters, and a diet key at most this many chars.
+#: A fingerprint only has to be short, but the *terms themselves* are bounded so
+#: a hostile or sloppy caller cannot stuff an unbounded lexicon into a derived
+#: ruleset (and from there, into a stored verdict).
+MAX_CUSTOM_TERMS = 32
+MAX_CUSTOM_TERM_LEN = 64
+CUSTOM_KEY_RE = re.compile(r"[a-z0-9_-]{1,32}")
+
+
+def _custom_fingerprint(clean: tuple[str, ...]) -> str:
+    """Validate cleaned custom terms, then hash them into a short digest.
+
+    ``clean`` is the sorted-unique tuple of stripped, lowercased terms. The
+    digest replaces the term text in the derived version string, so a stored
+    verdict can never be mistaken for one produced by the base ruleset, and the
+    raw user input never lands in a version or an evidence trail.
+    """
+    if len(clean) > MAX_CUSTOM_TERMS:
+        raise ValueError(
+            f"custom exclusions allow at most {MAX_CUSTOM_TERMS} terms, "
+            f"got {len(clean)}"
+        )
+    for term in clean:
+        if len(term) > MAX_CUSTOM_TERM_LEN:
+            raise ValueError(
+                f"custom exclusion {term!r} is {len(term)} characters; "
+                f"at most {MAX_CUSTOM_TERM_LEN} are allowed"
+            )
+        for ch in term:
+            if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F:
+                raise ValueError(
+                    f"custom exclusion {term!r} contains a control character"
+                )
+    return hashlib.sha256("\x00".join(clean).encode()).hexdigest()[:12]
 
 
 @dataclass(frozen=True)
@@ -75,6 +113,7 @@ class AllergenRuleset:
         clean = tuple(sorted({t.strip().lower() for t in terms if t and t.strip()}))
         if not clean:
             return self
+        digest = _custom_fingerprint(clean)
         phrases = dict(self.phrases)
         labels = dict(self.labels)
         for term in clean:
@@ -84,7 +123,7 @@ class AllergenRuleset:
             phrases[term] = (*phrases.get(term, ()), hit)
         return replace(
             self,
-            version=f"{self.version}+custom({','.join(clean)})",
+            version=f"{self.version}+custom({len(clean)}:{digest})",
             labels=MappingProxyType(labels),
             phrases=MappingProxyType(phrases),
             max_phrase_words=max(
@@ -126,6 +165,11 @@ class DietaryRuleset:
         clean = tuple(sorted({t.strip().lower() for t in terms if t and t.strip()}))
         if not clean:
             return self
+        if not CUSTOM_KEY_RE.fullmatch(key):
+            raise ValueError(
+                f"custom diet key {key!r} must match ^[a-z0-9_-]{{1,32}}$"
+            )
+        digest = _custom_fingerprint(clean)
         cls = f"{CUSTOM_PREFIX}{key}"
         term_classes = {t: tuple(c) for t, c in self.term_classes.items()}
         for term in clean:
@@ -134,7 +178,7 @@ class DietaryRuleset:
         diets[key] = DietRule(key, label, (cls,), (), (), None)
         return replace(
             self,
-            version=f"{self.version}+custom({key}:{','.join(clean)})",
+            version=f"{self.version}+custom({key}/{len(clean)}:{digest})",
             diets=MappingProxyType(diets),
             term_classes=MappingProxyType(term_classes),
             max_phrase_words=max(

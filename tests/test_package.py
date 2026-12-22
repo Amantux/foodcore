@@ -102,18 +102,34 @@ def test_public_surface_is_small_and_explicit():
     # The README is the integration contract; __all__ is its machine-readable
     # half. Growing it is a deliberate act, not a side effect.
     assert set(foodcore.__all__) == {
-        "Provenance", "Resolved", "Unresolved", "Outcome", "VocabularyError",
+        "Provenance", "Resolved", "Unresolved", "ReaskOption", "Outcome",
+        "VocabularyError",
         "SOURCES", "METHODS", "LICENSES",
         "SourceRecord",
         "Dataset", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
         "load_dataset", "build_dataset",
         "__version__", "RULE_EPOCH", "DATASET_SCHEMA_VERSION", "rule_version",
+        # the export-token host contract (README: "Export tokens")
+        "verify_export_token", "TokenStore", "TokenStoreError",
+        "full_delete", "FullDeleteReceipt", "token_fingerprint",
+        "ExportTokenError", "MalformedTokenError",
+        "OK", "EXPIRED", "INVALID", "REVOKED",
+        "redact_secrets", "REDACTED",
     }
 
 
 def test_everything_in_all_actually_exists():
     for name in foodcore.__all__:
         assert hasattr(foodcore, name), name
+
+
+def test_reask_option_is_part_of_the_public_surface():
+    # Unresolved.options carries ReaskOption values, so a host needs the name
+    # to build and branch on choices. It must be the SAME class the contract
+    # module defines — a second copy would make isinstance checks lie.
+    from foodcore.provenance import ReaskOption
+
+    assert foodcore.ReaskOption is ReaskOption
 
 
 def test_importing_the_package_does_not_require_the_engines():
@@ -240,3 +256,15 @@ def test_the_declared_version_matches_the_build_metadata():
     # checkout there is no metadata, and the sentinel says so rather than
     # inventing a number.
     assert foodcore.__version__ in (declared, "0.0.0+source")
+
+
+def test_the_release_checklist_is_the_single_source_of_truth_for_the_three_gates():
+    """MUTATION GUARD for PR #20 (idea 42): the release checklist is the process
+    gate for the diary's undo / re-log surface. The gates are owner-attested,
+    not CI-enforced -- delete or gut the document and this goes red.
+    """
+    text = (PKG_DIR.parent / "docs" / "release-checklist.md").read_text(encoding="utf-8")
+    assert "single source of truth" in text
+    assert "owner-attested, not CI-enforced" in text
+    for gate in ("Gate (a)", "Gate (b)", "Gate (c)"):
+        assert gate in text, "the checklist no longer names %s" % gate

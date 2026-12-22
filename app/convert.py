@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from .datasets import Dataset, FoodRecord
-from .provenance import Provenance, Resolved, Unresolved
+from .provenance import Provenance, ReaskOption, Resolved, Unresolved
 from .units import (
     COUNT_UNITS,
     MASS_G,
@@ -175,13 +175,20 @@ def _grams_per_ml(food: FoodRecord) -> tuple[float, str, float] | None:
 
 
 def _volume_to_grams(amount: float, unit: str, food: FoodRecord,
-                     dataset: Dataset) -> tuple[float, Provenance] | Unresolved:
-    direct = food.portion(unit)
+                     dataset: Dataset, *,
+                     qualifier: str | None = None) -> tuple[float, Provenance] | Unresolved:
+    # A qualifier is the caller answering "say which": look for the published
+    # row it names first. None keeps today's unqualified-only match.
+    direct = food.portion(unit, qualifier=qualifier)
     if direct is not None:
         return (amount * direct.grams_per_unit,
                 _dataset_prov(dataset, food, direct.source_id,
                               "calculated", CONF_PORTION_DIRECT))
-    derived = _grams_per_ml(food)
+    # A NAMED qualifier skips the density fallback: deriving from density
+    # would silently answer a preparation the dataset does not publish.
+    # Without one the flow stays exactly as before: direct -> density ->
+    # quals -> no_portion_record.
+    derived = None if qualifier is not None else _grams_per_ml(food)
     if derived is None:
         quals = sorted({p.qualifier for p in food.qualified_portions(unit)})
         if quals:
@@ -191,6 +198,7 @@ def _volume_to_grams(amount: float, unit: str, food: FoodRecord,
                 "qualifier_required",
                 f"{food.description} publishes '{unit}' only as "
                 f"{', '.join(quals)} — these differ materially; say which",
+                options=tuple(ReaskOption("qualifier", q, q) for q in quals),
             )
         return Unresolved(
             "no_portion_record",
@@ -234,12 +242,18 @@ def _count_to_grams(amount: float, unit: str, size: str | None, food: FoodRecord
         return (amount * medium.grams_per_unit,
                 _dataset_prov(dataset, food, f"{medium.source_id}?size=medium",
                               "estimated", CONF_COUNT_UNSIZED))
-    sizes = sorted({x.size for x in food.sized_portions(unit) if x.size})
+    # Only rows a re-ask can actually resolve become options: portion()
+    # matches UNQUALIFIED sized rows, so a qualified+sized row would publish
+    # a choice the caller can never answer. The same filtered list feeds the
+    # sentence and the options, so reason and choices cannot disagree.
+    sizes = sorted({x.size for x in food.sized_portions(unit)
+                    if x.size and not x.qualifier})
     if sizes:
         return Unresolved(
             "size_required",
             f"{food.description} publishes '{unit}' only by size "
             f"({', '.join(sizes)}); say which one",
+            options=tuple(ReaskOption("size", s, s) for s in sizes),
         )
     return Unresolved(
         "no_portion_record",
@@ -272,11 +286,17 @@ def convert(amount: float, unit: str, to_unit: str, *,
             food: FoodRecord | None = None,
             dataset: Dataset | None = None,
             size: str | None = None,
-            package: PackageSize | None = None) -> Resolved | Unresolved:
+            package: PackageSize | None = None,
+            qualifier: str | None = None) -> Resolved | Unresolved:
     """Convert `amount` `unit` into `to_unit`, or say why not.
 
     `food` + `dataset` are needed for anything that crosses dimensions;
     `package` is needed for any package unit. Never raises, never guesses.
+
+    `qualifier` is a published preparation modifier ("chopped") accepted back
+    from a `qualifier_required` refusal's options, through the same entry
+    point that refused. It affects the volume->grams path ONLY — a package
+    question ignores it, and a count question takes `size` instead.
     """
     if amount is None or amount <= 0:
         return Unresolved("nonpositive_amount",
@@ -318,7 +338,7 @@ def convert(amount: float, unit: str, to_unit: str, *,
         grams = amount * MASS_G[src]
         gprov = _physical_prov(src, "g")
     elif src_kind == "volume":
-        got = _volume_to_grams(amount, src, food, dataset)
+        got = _volume_to_grams(amount, src, food, dataset, qualifier=qualifier)
         if isinstance(got, Unresolved):
             return got
         grams, gprov = got
@@ -620,7 +640,8 @@ def _as_convention(outcome, note: str):
 
 
 def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
-                 package: PackageSize | None = None) -> Resolved | Unresolved:
+                 package: PackageSize | None = None,
+                 qualifier: str | None = None) -> Resolved | Unresolved:
     """Resolve a written quantity ('2 cups flour') into `to_unit`.
 
     Food resolution is the dataset's confidence-tiered matcher, and a LOW match
@@ -635,6 +656,12 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
     plain unit table, and invisible against a small fixture where nothing
     collides. So the definitional conversion is attempted first and the food is
     only consulted when the units cross dimensions.
+
+    `qualifier` is a published preparation modifier ("chopped") accepted back
+    from a `qualifier_required` refusal's options — the same entry point that
+    refused answers the re-ask. It affects the volume->grams path ONLY; a
+    package question ignores it. Sizes re-ask through the text itself ('3
+    small onions'), so there is no size parameter here.
     """
     parsed = parse_quantity(text)
     if parsed.amount is None:
@@ -673,7 +700,8 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
                 if unit is None:
                     return Unresolved("unknown_unit", f"no unit found in {text!r}")
                 out = convert(parsed.amount, unit, to_unit, food=food,
-                              dataset=dataset, size=parsed.size, package=package)
+                              dataset=dataset, size=parsed.size, package=package,
+                              qualifier=qualifier)
                 return _as_convention(out, convention)
         if not match.candidates:
             return Unresolved(
@@ -685,6 +713,13 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
                 "ambiguous_food",
                 f"{parsed.food_text!r} matches several distinct foods; say which: "
                 f"{match.describe()}",
+                # The option VALUE is the food KEY, not the source_id:
+                # portion_grams, food_record and food all take the key, so a
+                # host re-asks with opt.value and never parses the sentence
+                # (food_by_source_id degrades to None by design). The matcher
+                # already caps the candidate count.
+                options=tuple(ReaskOption("food", rec.description, rec.key)
+                              for rec, _ in match.candidates),
             )
         food = match.food
         if unit is None:
@@ -693,7 +728,7 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
         return Unresolved("unknown_unit", f"no unit found in {text!r}")
 
     return convert(parsed.amount, unit, to_unit, food=food, dataset=dataset,
-                   size=parsed.size, package=package)
+                   size=parsed.size, package=package, qualifier=qualifier)
 
 
 __all__ = [
