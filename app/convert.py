@@ -639,7 +639,8 @@ def _as_convention(outcome, note: str):
 
 def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
                  package: PackageSize | None = None,
-                 qualifier: str | None = None) -> Resolved | Unresolved:
+                 qualifier: str | None = None,
+                 food_key: str | None = None) -> Resolved | Unresolved:
     """Resolve a written quantity ('2 cups flour') into `to_unit`.
 
     Food resolution is the dataset's confidence-tiered matcher, and a LOW match
@@ -660,6 +661,12 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
     refused answers the re-ask. It affects the volume->grams path ONLY; a
     package question ignores it. Sizes re-ask through the text itself ('3
     small onions'), so there is no size parameter here.
+
+    `food_key` is the food-name analogue of `qualifier`: the entry point that
+    refused with `ambiguous_food` options accepts a tapped option's `value`
+    back. A tapped key is an explicit human choice, so it bypasses the matcher
+    and the household convention entirely; a key in no dataset refuses with
+    `unknown_food` naming the key — never a silent fallback to the text.
     """
     parsed = parse_quantity(text)
     if parsed.amount is None:
@@ -683,7 +690,20 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
         )
 
     food: FoodRecord | None = None
-    if parsed.food_text:
+    if food_key is not None:
+        # A tapped option's value is an explicit human choice: it IS the food,
+        # so resolve_food and the household convention are bypassed entirely.
+        # A key in no dataset refuses — never a silent fallback to the text.
+        rec = dataset.food_record(food_key)
+        if rec is None:
+            return Unresolved(
+                "unknown_food",
+                f"no food with key {food_key!r} in the reference dataset",
+            )
+        food = rec
+        if unit is None:
+            unit = "piece"        # count default, mirroring the confident-match path
+    elif parsed.food_text:
         match = dataset.resolve_food(parsed.food_text)
         # Only when the catalogue could not decide: a bare cooking word
         # ("flour", "milk") is ambiguous as DATA and unambiguous as LANGUAGE.

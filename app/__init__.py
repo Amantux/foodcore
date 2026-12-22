@@ -27,6 +27,7 @@ Public surface (everything else is private)::
         Provenance, Resolved, Unresolved, ReaskOption, Outcome,   # the contract
         SourceRecord,                                # dataset registry, plain data
         Dataset, load_dataset, build_dataset,        # reference data
+        check_dataset, Finding,                      # its conformance gate
         FoodRow, FoodRecord, Portion, FoodMatch,     # its record types
         rule_version, __version__,                   # versioning
         verify_export_token, TokenStore,             # export tokens — the
@@ -48,12 +49,14 @@ from typing import TYPE_CHECKING, Any
 
 from .datasets import (
     Dataset,
+    Finding,
     FoodMatch,
     FoodRecord,
     FoodRow,
     Portion,
     SCHEMA_VERSION,
     build_dataset,
+    check_dataset,
     load_dataset,
 )
 from .provenance import (
@@ -167,12 +170,14 @@ __all__ = [
     "SourceRecord",
     # reference data
     "Dataset",
+    "Finding",
     "FoodRow",
     "FoodRecord",
     "Portion",
     "FoodMatch",
     "load_dataset",
     "build_dataset",
+    "check_dataset",
     # versioning
     "__version__",
     "RULE_EPOCH",

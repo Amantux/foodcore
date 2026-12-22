@@ -5,6 +5,11 @@
 # is package DATA that a pyproject edit can silently drop. Both failures look
 # identical at runtime ("the feature quietly does nothing") and NEITHER is
 # visible from a source checkout, where the files are simply there on disk.
+# So the install job builds the wheel the hosts actually install
+# (`python -m build`) and verifies THAT artifact from outside the checkout
+# (wheelcheck/): a pytest run from the checkout proves nothing about the wheel,
+# because the root conftest.py shim makes the source tree answer for
+# `import foodcore`.
 name: CI
 
 on:
@@ -40,53 +45,62 @@ jobs:
       - run: python -m pytest -q
 
   installed-artifact:
-    # The acceptance test for "standalone". Everything here is about the WHEEL,
-    # not the checkout.
+    # The acceptance test for "standalone". Everything here is about the WHEEL
+    # the hosts install, never the checkout: build the artifact, inspect it,
+    # and test it from OUTSIDE the tree — the checkout suite's conftest shim
+    # would otherwise let the source tree answer for the wheel.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.10"
+          python-version: "3.10"  # the floor both consumers run
 
-      - name: Install into a venv with no frameworks present
+      - name: Build the wheel and sdist
+        run: |
+          pip install build
+          python -m build
+
+      - name: Inspect the artifact against the tree
+        # Runs in the checkout only because it compares the wheel's contents
+        # against the on-disk tree; it imports nothing from the tree.
+        run: python wheelcheck/check_wheel.py dist/foodcore-*.whl .
+
+      - name: Install the wheel into a fresh venv
         run: |
           python -m venv /tmp/v
-          /tmp/v/bin/pip install --quiet .
+          /tmp/v/bin/pip install --quiet dist/foodcore-*.whl
 
       - name: Assert zero runtime dependencies
+        # Must run BEFORE pytest enters the venv: pytest's own dependencies
+        # (pluggy, iniconfig, packaging) are legitimate test tooling, and this
+        # gate exists to prove the artifact itself drags nothing in. A wheel
+        # installed from a local path freezes as a PEP 610 direct reference
+        # (`foodcore @ file:///...`), not `foodcore==...`, so the exclusion
+        # matches both forms. Anything else means a dependency crept in.
         run: |
-          # Anything beyond pip/setuptools/wheel means a dependency crept in.
-          /tmp/v/bin/pip list --format=freeze \
-            | grep -ivE '^(pip|setuptools|wheel|foodcore)==' \
+          /tmp/v/bin/pip freeze \
+            | grep -ivE '^(pip|setuptools|wheel|foodcore)(==| @)' \
             | tee /tmp/extra
           test ! -s /tmp/extra
 
-      - name: Assert the artifact, not just the import
-        run: |
-          cd /tmp   # NOT the checkout, or the source tree answers for the wheel
-          /tmp/v/bin/python - <<'PY'
-          import gzip, importlib.util as u, os
-          for mod in ("flask", "sqlalchemy", "alembic", "psycopg", "requests"):
-              assert u.find_spec(mod) is None, f"{mod} leaked into the venv"
-
-          import foodcore
-          from foodcore import convert, nutrition, allergens, dietary  # noqa: F401
-          from foodcore.rules.rulesets import allergen_ruleset
-
-          data = os.path.join(os.path.dirname(foodcore.__file__), "data")
-          asset = os.path.join(data, "usda-sr-legacy-2018-04.sqlite.gz")
-          assert os.path.isfile(asset), "the shipped dataset is missing from the wheel"
-          assert len(gzip.open(asset, "rb").read(64)) == 64, "dataset is not readable gzip"
-          allergen_ruleset()   # the rules subpackage shipped too
-
-          ds = foodcore.load_dataset()
-          out = convert.convert_text("2 lb flour", "g", dataset=ds)
-          assert getattr(out, "resolved", False), out
-          print("foodcore", foodcore.__version__, "ok from the installed wheel")
-          PY
-
-      - name: Run the suite against the INSTALLED package
+      # The previous version of this job ended with the checkout suite run
+      # after installing the wheel ("Run the suite against the INSTALLED
+      # package") plus an inline artifact-assertion heredoc. That step verified
+      # the SOURCE TREE, not the wheel: the root conftest.py registers app/ as
+      # foodcore unconditionally, so `import foodcore` answered from the tree
+      # no matter what was installed. The `tests` job owns the suite;
+      # wheelcheck/ now covers the artifact the hosts actually consume.
+      - name: Run the wheelcheck suite against the installed wheel
         run: |
           /tmp/v/bin/pip install --quiet pytest
-          /tmp/v/bin/python -m pytest -q
+          # 3.10 has no tomllib; the version line is plain enough for grep.
+          # Computed here, while the cwd is still the checkout.
+          WHEELCHECK_VERSION="$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)"
+          export WHEELCHECK_VERSION
+          export WHEELCHECK_REPO="$GITHUB_WORKSPACE"
+          # Run from OUTSIDE the checkout: it must be neither the cwd nor on
+          # sys.path, or the conftest shim could mask a broken wheel.
+          cp -r wheelcheck /tmp/wheelcheck-run
+          cd /tmp/wheelcheck-run
+          /tmp/v/bin/python -m pytest -q .
