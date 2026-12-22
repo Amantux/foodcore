@@ -43,7 +43,8 @@ answer = dataset.portion_grams("usda:170000", "cup",
 ```
 
 An ambiguous food name loops the same way, except the option `value` is the
-food **key**, so no refusal prose is ever parsed:
+food **key**, so no refusal prose is ever parsed — and `convert_text` takes
+the key straight back:
 
 ```python
 from foodcore import convert
@@ -53,11 +54,13 @@ got = convert.convert_text("1 cup grain", "g", dataset=dataset)
 #     ReaskOption("food", "Rice, …, enriched, cooked", "usda:168878"),
 #     ReaskOption("food", "Rice, …, raw, enriched",    "usda:168877")))
 
-rec = dataset.food_record(got.options[0].value)   # the value IS the key
-grams = dataset.portion_grams(rec.key, "cup",
-                              version=foodcore.rule_version("convert"))
-# Resolved(158.0, "g", provenance=…) — the same answer the engine gives:
-convert.convert(1, "cup", "g", food=rec, dataset=dataset)   # 158.0 g
+answer = convert.convert_text("1 cup grain", "g", dataset=dataset,
+                              food_key=got.op…ue)  # the value IS the key
+# Resolved(158.0, "g", provenance=…) — the same answer the engine gives at
+# the record level:
+#   convert.convert(1, "cup", "g",
+#                   food=dataset.food_record(got.options[0].value),
+#                   dataset=dataset)   # 158.0 g
 ```
 
 ## The one rule
@@ -241,7 +244,7 @@ a name matches several distinct foods. Branch on all of them:
 | `qualifier_required` | the food publishes this measure only *prepared*, and the variants disagree materially (onion `cup, chopped` 160 g vs `cup, sliced` 115 g). `options` carry the variants as `ReaskOption`s — `value` the exact `qualifier=` to re-ask with; `food_record(key).qualified_portions(measure)` is the deeper enumeration |
 | `size_required` | published only by size (small/medium/large). `options` carry the sizes a re-ask can answer — `value` the exact `size=`; `sized_portions(measure)` enumerates the published ones |
 | `no_portion_data` | genuinely absent from the dataset |
-| `ambiguous_food` | `convert_text`'s matcher found several distinct foods and refused to pick. `options` carry the candidates; each `value` is the food key you can hand to `food_record(key)` or `portion_grams(key, …)` |
+| `ambiguous_food` | `convert_text`'s matcher found several distinct foods and refused to pick. `options` carry the candidates; each `value` is the food key you can hand to `food_record(key)`, `portion_grams(key, …)` — or straight back to `convert_text(..., food_key=key)`, which finishes the conversion in one call. A key in no dataset refuses `unknown_food` naming the key, never a fallback to the text |
 
 There is deliberately **no spread threshold**. A food either publishes an
 unqualified row for the measure or it does not; inventing "refuse only if they
@@ -408,14 +411,17 @@ Dataset schema history:
   `reason` and `detail`, `Unresolved.options` lists the published choices as
   `ReaskOption`s: render `label`, re-ask with `value` — `qualifier=` / `size=`
   back into `portion_grams`, `qualifier=` into `convert_text` / `convert`, or a
-  food key into `food_record`. `to_dict()` adds the `options` key only when
-  there are choices to offer.
+  food key into `food_record` / `convert_text(..., food_key=key)`. `to_dict()`
+  adds the `options` key only when there are choices to offer.
 - **`convert(..., food=…)` takes a `FoodRecord`**, from `food_record(key)` or
   `resolve_food(text).food`. `Dataset.food(key)` still returns a `FoodRow`.
 - **`convert_text` and `convert` take `qualifier=`** (and `convert` also takes
-  `size=`): a say-which refusal re-asks through the same entry point that
-  refused it. `convert_text` needs no size parameter — in free text the size
-  is part of the sentence ("3 small onions").
+  `size=`), and `convert_text` takes `food_key=`: a say-which refusal re-asks
+  through the same entry point that refused it — `qualifier=` answers
+  `qualifier_required`, `food_key=` answers `ambiguous_food` with the tapped
+  option's key (a key in no dataset refuses `unknown_food` naming the key).
+  `convert_text` needs no size parameter — in free text the size is part of
+  the sentence ("3 small onions").
 - **`build_dataset` is stricter**: every portion row needs a non-empty
   `source_id` (it is part of the portion key) and `amount > 0`.
 - Unchanged: `load_dataset`, `rule_version`, `SourceRecord`, and the
