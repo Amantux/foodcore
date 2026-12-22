@@ -3,6 +3,7 @@ import sqlite3
 
 import pytest
 
+import foodcore.store as store
 from foodcore.purge import (
     DIARY_PURGE_ENTRIES_TABLE,
     DIARY_PURGE_TABLES,
@@ -282,3 +283,39 @@ def test_a_legitimate_derived_table_name_still_purges(tmp_path):
         assert receipt.ok is True
         assert receipt.verified_empty is True
         assert receipt.rows_removed == 1
+
+
+# Mutation-checked 2026-12-22: ledger row #39 (idea 349) — take last_used out
+# of the sweep (or spare any row in it) and an orphan pinned roll row survives
+# the delete; this goes red.
+def test_purge_and_full_delete_leave_no_orphan_pinned_rows(tmp_path):
+    """A pin lives on the last_used roll, and the roll goes with the entry.
+
+    The sweep clears ``last_used`` wholesale — every row, pinned or not — so a
+    full delete can never leave an orphan pinned row behind: the pin is a mark
+    on the roll, and when the roll is purged the mark is purged with it.
+    """
+    db_path = str(tmp_path / "store.sqlite")
+
+    def _seed_pinned_roll() -> None:
+        conn = store.init_db(db_path)
+        store.record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+        store.record_use(conn, "user-a", "soup", "dinner", 200, at="2026-01-02T18:00:00")
+        store.pin_entry(conn, "user-a", "oats", "breakfast", at="2026-01-03T09:00:00")
+        conn.close()
+
+    _seed_pinned_roll()
+    result = purge_diary(db_path)
+    assert result.ok is True
+    conn = sqlite3.connect(db_path)
+    assert conn.execute("SELECT count(*) FROM last_used").fetchone()[0] == 0
+    conn.close()
+
+    # The full delete makes the same promise: re-seed the pinned roll, delete
+    # everything, and no row — pinned or not — survives.
+    _seed_pinned_roll()
+    result = full_delete(db_path)
+    assert result.ok is True
+    conn = sqlite3.connect(db_path)
+    assert conn.execute("SELECT entry, pinned_at FROM last_used").fetchall() == []
+    conn.close()

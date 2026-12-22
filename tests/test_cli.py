@@ -10,6 +10,7 @@ import os
 import pytest
 
 from foodcore import load_dataset, rule_version
+from foodcore import store as foodcore_store
 from foodcore.cli import main
 from foodcore.diary import db as diary_store
 from foodcore.sources.usda import UsdaImportError, load_fdc_csv
@@ -324,3 +325,47 @@ def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):
     assert "2026-11-27" in out
     assert "Herbal tea" in out
     assert "total: 0" in out
+
+
+def store_db(tmp_path) -> str:
+    """A throwaway foodcore.store file — the one carrying the per-user
+    last_used roll that ``diary pin``/``diary unpin`` mark. A different store
+    from the household diary above: the roll is keyed per user, not by entry id."""
+    return str(tmp_path / "store.sqlite")
+
+
+def test_diary_pin_then_unpin_round_trip_on_a_temp_db(tmp_path, capsys):
+    db = store_db(tmp_path)
+    conn = foodcore_store.init_db(db)
+    foodcore_store.record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+    foodcore_store.record_use(conn, "user-a", "soup", "dinner", 200, at="2026-01-02T18:00:00")
+    conn.close()
+
+    # Recency alone ranks soup first; the pin lifts the older oats over it.
+    assert main(["diary", "pin", "oats", "--user", "user-a", "--meal", "breakfast", "--db", db]) == 0
+    assert "pinned oats" in capsys.readouterr().out
+
+    conn = foodcore_store.init_db(db)
+    assert [row["entry"] for row in foodcore_store.get_top_used(conn, "user-a")] == ["oats", "soup"]
+    conn.close()
+
+    assert main(["diary", "unpin", "oats", "--user", "user-a", "--meal", "breakfast", "--db", db]) == 0
+    assert "unpinned oats" in capsys.readouterr().out
+
+    conn = foodcore_store.init_db(db)
+    assert [row["entry"] for row in foodcore_store.get_top_used(conn, "user-a")] == ["soup", "oats"]
+    conn.close()
+
+
+def test_diary_pin_rejects_an_entry_that_was_never_used(tmp_path, capsys):
+    db = store_db(tmp_path)
+    conn = foodcore_store.init_db(db)
+    foodcore_store.record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+    conn.close()
+
+    # The store's ValueError surfaces the way every other subcommand reports
+    # errors: a "foodcore:" line on stderr and a non-zero exit.
+    assert main(["diary", "pin", "soup", "--user", "user-a", "--meal", "dinner", "--db", db]) == 1
+    err = capsys.readouterr().err
+    assert "no last_used row" in err
+    assert "soup" in err

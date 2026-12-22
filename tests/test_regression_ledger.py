@@ -175,6 +175,57 @@ LEDGER = [
             "test_importing_the_same_csv_twice_is_a_safe_noop"
         ),
     ),
+    Regression(
+        pr="#39",
+        idea="idea 349",
+        invariant=(
+            "pinned entries lead the Log again ranking regardless of "
+            "recency: get_top_used sorts pinned rows ahead of every "
+            "unpinned row, most recently pinned first"
+        ),
+        guard=(
+            "tests/test_store.py::"
+            "test_a_pinned_entry_leads_the_top_used_regardless_of_recency"
+        ),
+    ),
+    Regression(
+        pr="#39",
+        idea="idea 349",
+        invariant=(
+            "a pin marks past use, it never creates a row: pinning an entry "
+            "with no last_used row raises ValueError and the refusal writes "
+            "nothing"
+        ),
+        guard=(
+            "tests/test_store.py::"
+            "test_pin_entry_rejects_an_entry_that_was_never_used"
+        ),
+    ),
+    Regression(
+        pr="#39",
+        idea="idea 349",
+        invariant=(
+            "pins are scoped per user: pinning or unpinning one user's roll "
+            "row never stamps or clears another user's row for the same entry"
+        ),
+        guard=(
+            "tests/test_store.py::"
+            "test_pin_and_unpin_never_touch_another_users_rows"
+        ),
+    ),
+    Regression(
+        pr="#39",
+        idea="idea 349",
+        invariant=(
+            "a deleted entry's last_used row, including its pin, is removed "
+            "with the entry: the purge sweep clears last_used wholesale, so "
+            "no orphan pinned row survives purge or full delete"
+        ),
+        guard=(
+            "tests/test_purge.py::"
+            "test_purge_and_full_delete_leave_no_orphan_pinned_rows"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

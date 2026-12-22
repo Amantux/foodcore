@@ -421,10 +421,10 @@ class LogAgainRow:
     ) -> "LogAgainRow":
         """Build the row from a top-used ranking, best first.
 
-        ``top_used`` is the task-1 query's answer -- most recently used first,
-        already capped at ``limit``. The row renders those entries and fills the
-        remaining slots with the search-first add chip, so a strip always offers
-        ``limit`` affordances and never fewer.
+        ``top_used`` is the task-1 query's answer -- pinned entries first, then
+        most recently used, already capped at ``limit``. The row renders those
+        entries and fills the remaining slots with the search-first add chip, so
+        a strip always offers ``limit`` affordances and never fewer.
         """
         chips = tuple(
             LogAgainChip(entry=row["entry"], meal=row["meal"], kcal=row["kcal"])

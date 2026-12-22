@@ -23,6 +23,11 @@ import sys
 from .datasets import DatasetError, build_dataset, load_dataset
 from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
 
+# The pin/unpin subcommands mark the per-user ``last_used`` roll that feeds the
+# 'Log again' strip, so they ride on foodcore.store -- a different store from
+# the household diary the other diary subcommands drive (see _diary_pin).
+from . import store
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m foodcore.cli")
@@ -53,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diary = sub.add_parser(
         "diary",
-        help="the household food diary: add / list / edit / delete / import",
+        help="the household food diary: add / list / edit / delete / import / pin / unpin",
     )
     diary_commands = diary.add_subparsers(dest="diary_command", required=True)
 
@@ -109,6 +114,56 @@ def main(argv: list[str] | None = None) -> int:
     )
     diary_import.add_argument("path", help="path to the diary CSV to import")
     diary_import.add_argument("--db", default=None, help="diary store file")
+
+    diary_pin = diary_commands.add_parser(
+        "pin",
+        help="pin a used entry so 'Log again' offers it first",
+    )
+    diary_pin.add_argument(
+        "entry",
+        help="the entry to pin, exactly as last logged, e.g. \"oats\"",
+    )
+    diary_pin.add_argument(
+        "--user",
+        required=True,
+        help="user id whose last-used roll carries the entry",
+    )
+    diary_pin.add_argument(
+        "--meal",
+        required=True,
+        help="meal slot of the last-used row, e.g. \"breakfast\"",
+    )
+    diary_pin.add_argument(
+        "--db",
+        required=True,
+        help="store file with the last_used roll (required — the store has "
+        "no default file of its own)",
+    )
+
+    diary_unpin = diary_commands.add_parser(
+        "unpin",
+        help="unpin a used entry so 'Log again' falls back to recency",
+    )
+    diary_unpin.add_argument(
+        "entry",
+        help="the entry to unpin, exactly as last logged, e.g. \"oats\"",
+    )
+    diary_unpin.add_argument(
+        "--user",
+        required=True,
+        help="user id whose last-used roll carries the entry",
+    )
+    diary_unpin.add_argument(
+        "--meal",
+        required=True,
+        help="meal slot of the last-used row, e.g. \"breakfast\"",
+    )
+    diary_unpin.add_argument(
+        "--db",
+        required=True,
+        help="store file with the last_used roll (required — the store has "
+        "no default file of its own)",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "build-usda":
@@ -201,6 +256,10 @@ def _diary(args) -> int:
         return _diary_edit(args)
     if args.diary_command == "delete":
         return _diary_delete(args)
+    if args.diary_command == "pin":
+        return _diary_pin(args)
+    if args.diary_command == "unpin":
+        return _diary_unpin(args)
     return _diary_import(args)
 
 
@@ -285,6 +344,35 @@ def _diary_import(args) -> int:
         print(f"foodcore: {exc}", file=sys.stderr)
         return 1
     print(f"imported {count} entries from {args.path}")
+    return 0
+
+
+def _diary_pin(args) -> int:
+    # The pin ops live in foodcore.store, not the household diary store the
+    # other diary subcommands drive: a pin marks one (user, entry, meal) row of
+    # the per-user last_used roll, so --user, --meal and the store file are all
+    # part of the address and all required.
+    try:
+        conn = store.init_db(args.db)
+        store.pin_entry(conn, args.user, args.entry, args.meal)
+    except (ValueError, sqlite3.Error) as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    print(f"pinned {args.entry}")
+    return 0
+
+
+def _diary_unpin(args) -> int:
+    # Unpinning is idempotent in the store: a row that was never pinned, or
+    # never used, clears nothing and still reports success -- the CLI mirrors
+    # store.unpin_entry rather than inventing a stricter contract.
+    try:
+        conn = store.init_db(args.db)
+        store.unpin_entry(conn, args.user, args.entry, args.meal)
+    except (ValueError, sqlite3.Error) as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    print(f"unpinned {args.entry}")
     return 0
 
 

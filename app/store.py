@@ -43,7 +43,10 @@ slot, and therefore its own row.
 
 Alongside it the diary keeps a per-user ``last_used`` roll — the last-used
 tracking that answers "what did this user most recently log?" — written and read
-through this module too, so the diary keeps a single data layer.
+through this module too, so the diary keeps a single data layer. The roll also
+carries a favourite marker: :func:`pin_entry` and :func:`unpin_entry` stamp and
+clear ``pinned_at`` on rows past use already created — a pin marks the roll, it
+never creates or deletes a row.
 """
 from __future__ import annotations
 
@@ -81,7 +84,9 @@ __all__ = [
     "get_top_used",
     "init_db",
     "load_entries",
+    "pin_entry",
     "record_use",
+    "unpin_entry",
 ]
 
 # --- the read path: one ISO-8601 day of entries, and the honest daily total ---
@@ -388,6 +393,7 @@ _CREATE_LAST_USED = (
     "CREATE TABLE IF NOT EXISTS last_used ("
     "user_id TEXT NOT NULL, entry TEXT NOT NULL, meal TEXT NOT NULL, "
     "kcal REAL NOT NULL, last_used_at TEXT NOT NULL, use_count INTEGER NOT NULL, "
+    "pinned_at TEXT, "
     "PRIMARY KEY (user_id, entry, meal));"
 )
 
@@ -398,11 +404,22 @@ def init_db(path: str) -> sqlite3.Connection:
     ``IF NOT EXISTS`` keeps each of them idempotent. The caller owns the
     returned connection from here on — the module never opens one behind your
     back.
+
+    Additive columns ride along: ``_CREATE_LAST_USED`` stays the single schema
+    source, and a database written before a column existed picks the column up
+    here through a guarded ``ALTER TABLE`` — the ``table_info`` check makes the
+    migration a no-op on an up-to-date file, so opening the same database twice
+    changes nothing the second time.
     """
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute(_CREATE_ENTRIES)
     conn.execute(_CREATE_LAST_USED)
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(last_used)")
+    }
+    if "pinned_at" not in columns:
+        conn.execute("ALTER TABLE last_used ADD COLUMN pinned_at TEXT")
     conn.commit()
     return conn
 
@@ -520,15 +537,77 @@ def get_top_used(
 ) -> list[sqlite3.Row]:
     """Return the entries ``user_id`` used most — best first, at most ``limit``.
 
-    The ranking is most-recently-used first, with the use count and then the
-    entry name breaking the remaining ties, so the top set comes back
-    deterministic. ``limit`` defaults to 5 — the "Log again" window — and yields
-    fewer rows when the user has used less than that.
+    Pinned entries lead the ranking, most recently pinned first; the remaining
+    slots keep the existing order — most-recently-used first, with the use
+    count and then the entry name breaking the ties — so the top set comes back
+    deterministic. Pins share the window: a pinned row consumes a slot like any
+    other, there is no separate pin quota. ``limit`` defaults to 5 — the "Log
+    again" window — and yields fewer rows when the user has used less than
+    that.
     """
     return conn.execute(
         "SELECT user_id, entry, meal, kcal, last_used_at, use_count "
         "FROM last_used WHERE user_id = ? "
-        "ORDER BY last_used_at DESC, use_count DESC, entry "
+        # ``(pinned_at IS NULL)`` is 0 for pinned rows and 1 for the rest, so
+        # pins sort ahead of everything; among pins the newest stamp leads.
+        "ORDER BY (pinned_at IS NULL), pinned_at DESC, last_used_at DESC, "
+        "use_count DESC, entry "
         "LIMIT ?",
         (user_id, limit),
     ).fetchall()
+
+
+def pin_entry(
+    conn: sqlite3.Connection,
+    user_id: str,
+    entry: str,
+    meal: str,
+    at: str | None = None,
+) -> None:
+    """Pin ``entry`` for ``user_id`` — mark a used entry as a favourite.
+
+    A pin marks past use: the ``(user_id, entry, meal)`` slot must already
+    exist in ``last_used``, and pinning an entry that was never used raises
+    ``ValueError`` rather than creating a row. ``pinned_at`` is stamped in the
+    same timestamp format :func:`record_use` writes; re-pinning moves the stamp,
+    so the most recently pinned entry leads the pinned group. ``at`` is
+    injectable for tests and defaults to the wall clock, exactly as in
+    :func:`record_use`. The write is scoped to ``user_id`` — another user's row
+    for the same entry is untouched.
+    """
+    moment = at if at is not None else datetime.utcnow().isoformat()
+    used = conn.execute(
+        "SELECT 1 FROM last_used WHERE user_id = ? AND entry = ? AND meal = ?",
+        (user_id, entry, meal),
+    ).fetchone()
+    if used is None:
+        raise ValueError(
+            f"cannot pin ({user_id!r}, {entry!r}, {meal!r}): no last_used row — "
+            "a pin marks past use, it never creates a row"
+        )
+    conn.execute(
+        "UPDATE last_used SET pinned_at = ? "
+        "WHERE user_id = ? AND entry = ? AND meal = ?",
+        (moment, user_id, entry, meal),
+    )
+    conn.commit()
+
+
+def unpin_entry(
+    conn: sqlite3.Connection,
+    user_id: str,
+    entry: str,
+    meal: str,
+) -> None:
+    """Unpin ``entry`` for ``user_id`` — clear its ``pinned_at`` back to NULL.
+
+    Idempotent by design: unpinning a row that is not pinned, or one that does
+    not exist, is a no-op rather than an error. Like :func:`pin_entry`, the
+    write is scoped to ``user_id``.
+    """
+    conn.execute(
+        "UPDATE last_used SET pinned_at = NULL "
+        "WHERE user_id = ? AND entry = ? AND meal = ?",
+        (user_id, entry, meal),
+    )
+    conn.commit()

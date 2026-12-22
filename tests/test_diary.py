@@ -65,6 +65,7 @@ from foodcore.store import (
     get_entries,
     get_top_used,
     init_db,
+    pin_entry,
     record_use,
 )
 
@@ -796,6 +797,22 @@ def test_row_defaults_to_todays_entry() -> None:
     row = LogAgainRow.for_top_used([{"entry": "oats", "meal": "breakfast", "kcal": 300.0}])
 
     assert row.today == date.today().isoformat()
+
+
+def test_row_renders_the_pinned_entry_first(tmp_path) -> None:
+    """The strip's order is the store query's answer verbatim: a pinned entry
+    renders first regardless of recency, with no change to the row's shape."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, USER, "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+    record_use(conn, USER, "soup", "dinner", 200, at="2026-01-02T18:00:00")
+
+    pin_entry(conn, USER, "oats", "breakfast", at="2026-01-03T09:00:00")
+
+    row = LogAgainRow.for_top_used(get_top_used(conn, USER), today=TODAY)
+
+    assert row.chip_at(0).entry == "oats"
+    assert row.chip_at(1).entry == "soup"
+    assert len(row.chips) == LOG_AGAIN_LIMIT
 
 
 # Mutation-checked 2026-12-08: ledger row #13 (idea 9) -- keep the one-tap write off the upsert path and the slot stays empty or duplicates; this goes red.

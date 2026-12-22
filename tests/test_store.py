@@ -19,7 +19,9 @@ from foodcore.store import (
     get_entries,
     get_top_used,
     init_db,
+    pin_entry,
     record_use,
+    unpin_entry,
 )
 
 # --- the read path: one ISO-8601 day of entries, and the honest daily total ---
@@ -409,6 +411,220 @@ def test_top_used_is_scoped_to_one_user(tmp_path):
 
     assert [row["entry"] for row in get_top_used(conn, "user-a")] == ["eggs"]
     assert [row["entry"] for row in get_top_used(conn, "user-b")] == ["pizza"]
+
+
+# --- the pin ops: pinned_at on the last_used roll ---------------------------
+
+
+def _pinned_at(conn, user_id: str, entry: str):
+    """The ``pinned_at`` of one user's roll row for ``entry`` (tests use
+    entries unique per user, so the meal slot need not be named)."""
+    row = conn.execute(
+        "SELECT pinned_at FROM last_used WHERE user_id = ? AND entry = ?",
+        (user_id, entry),
+    ).fetchone()
+    assert row is not None
+    return row["pinned_at"]
+
+
+def test_init_db_migrates_a_pre_migration_last_used_and_is_idempotent(tmp_path):
+    """A database written before ``pinned_at`` existed migrates in place: the
+    column arrives, the old rows survive untouched, and a second open of the
+    same file changes nothing."""
+    path = str(tmp_path / "diary.sqlite")
+    # A last_used table exactly as the pre-pinned_at schema declared it,
+    # with one row of data a migration must not lose.
+    legacy = sqlite3.connect(path)
+    legacy.execute(
+        "CREATE TABLE last_used ("
+        "user_id TEXT NOT NULL, entry TEXT NOT NULL, meal TEXT NOT NULL, "
+        "kcal REAL NOT NULL, last_used_at TEXT NOT NULL, use_count INTEGER NOT NULL, "
+        "PRIMARY KEY (user_id, entry, meal));"
+    )
+    legacy.execute(
+        "INSERT INTO last_used (user_id, entry, meal, kcal, last_used_at, use_count) "
+        "VALUES ('user-a', 'oats', 'breakfast', 300.0, '2025-12-31T07:00:00', 4)"
+    )
+    legacy.commit()
+    legacy.close()
+
+    conn = init_db(path)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(last_used)")}
+    assert "pinned_at" in columns
+    rows = conn.execute(
+        "SELECT entry, kcal, last_used_at, use_count, pinned_at FROM last_used"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["entry"] == "oats"
+    assert rows[0]["kcal"] == 300.0
+    assert rows[0]["last_used_at"] == "2025-12-31T07:00:00"
+    assert rows[0]["use_count"] == 4
+    assert rows[0]["pinned_at"] is None  # the migrated column starts NULL
+    # The migrated database is a fully working one, entries table included.
+    add_entry(conn, "user-a", "2026-01-01", "lunch", "soup", 200, "leftover")
+    assert len(get_entries(conn, "user-a", date="2026-01-01")) == 1
+    conn.close()
+
+    # Second open of the same file: the guard skips the ALTER, data stands.
+    conn = init_db(path)
+    rows = conn.execute("SELECT entry, use_count, pinned_at FROM last_used").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["use_count"] == 4
+    assert rows[0]["pinned_at"] is None
+    assert len(get_entries(conn, "user-a", date="2026-01-01")) == 1
+
+
+def test_pin_entry_stamps_pinned_at_and_unpin_entry_clears_it(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+
+    pin_entry(conn, "user-a", "oats", "breakfast", at="2026-01-02T09:00:00")
+    assert _pinned_at(conn, "user-a", "oats") == "2026-01-02T09:00:00"
+
+    unpin_entry(conn, "user-a", "oats", "breakfast")
+    assert _pinned_at(conn, "user-a", "oats") is None
+
+    # With no injectable moment, the pin stamps the wall clock like record_use.
+    pin_entry(conn, "user-a", "oats", "breakfast")
+    assert _pinned_at(conn, "user-a", "oats")
+
+
+# Mutation-checked 2026-12-22: ledger row #39 (idea 349) — make pin_entry
+# insert a row instead of raising on an unknown slot and the refusal vanishes;
+# this goes red.
+def test_pin_entry_rejects_an_entry_that_was_never_used(tmp_path):
+    """A pin marks past use: an entry (or meal slot) with no roll row is
+    refused with a ValueError, and the refusal creates nothing."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+
+    with pytest.raises(ValueError):
+        pin_entry(conn, "user-a", "soup", "dinner")
+    # The right entry under the wrong meal is a different slot — also refused.
+    with pytest.raises(ValueError):
+        pin_entry(conn, "user-a", "oats", "lunch")
+
+    rows = conn.execute("SELECT entry FROM last_used").fetchall()
+    assert [row["entry"] for row in rows] == ["oats"]
+
+
+def test_re_pinning_moves_the_stamp(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+
+    pin_entry(conn, "user-a", "oats", "breakfast", at="2026-01-02T09:00:00")
+    pin_entry(conn, "user-a", "oats", "breakfast", at="2026-01-03T09:00:00")
+
+    assert _pinned_at(conn, "user-a", "oats") == "2026-01-03T09:00:00"
+    assert conn.execute("SELECT COUNT(*) AS n FROM last_used").fetchone()["n"] == 1
+
+
+# Mutation-checked 2026-12-22: ledger row #39 (idea 349) — widen pin_entry's
+# WHERE clause past user_id and another user's row for the same entry gets
+# stamped; this goes red.
+def test_pin_and_unpin_never_touch_another_users_rows(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "eggs", "breakfast", 150, at="2026-01-01T07:00:00")
+    record_use(conn, "user-b", "eggs", "breakfast", 150, at="2026-01-01T07:00:00")
+
+    pin_entry(conn, "user-a", "eggs", "breakfast", at="2026-01-02T09:00:00")
+    assert _pinned_at(conn, "user-a", "eggs") == "2026-01-02T09:00:00"
+    assert _pinned_at(conn, "user-b", "eggs") is None
+
+    unpin_entry(conn, "user-a", "eggs", "breakfast")
+    assert _pinned_at(conn, "user-a", "eggs") is None
+    assert _pinned_at(conn, "user-b", "eggs") is None
+
+    # The refusal is scoped too: user-c never used eggs even though the other
+    # two users did.
+    with pytest.raises(ValueError):
+        pin_entry(conn, "user-c", "eggs", "breakfast")
+
+
+def test_unpin_entry_is_a_no_op_on_unpinned_or_missing_rows(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+
+    unpin_entry(conn, "user-a", "oats", "breakfast")  # never pinned
+    unpin_entry(conn, "user-a", "soup", "dinner")  # never used
+    unpin_entry(conn, "user-a", "oats", "breakfast")  # still not pinned
+
+    rows = conn.execute("SELECT entry, pinned_at FROM last_used").fetchall()
+    assert [(row["entry"], row["pinned_at"]) for row in rows] == [("oats", None)]
+
+
+# --- pins in the ranking: get_top_used honours pinned_at -------------------
+
+
+# Mutation-checked 2026-12-22: ledger row #39 (idea 349) — drop the
+# ``(pinned_at IS NULL)`` term from get_top_used's ORDER BY and the pinned
+# entry sinks back to its recency rank; this goes red.
+def test_a_pinned_entry_leads_the_top_used_regardless_of_recency(tmp_path):
+    """The pin lifts an older entry over the more recently used ones: on
+    recency alone the order would be eggs, soup, oats."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+    record_use(conn, "user-a", "soup", "dinner", 200, at="2026-01-02T18:00:00")
+    record_use(conn, "user-a", "eggs", "lunch", 150, at="2026-01-03T12:00:00")
+
+    assert [row["entry"] for row in get_top_used(conn, "user-a")] == [
+        "eggs", "soup", "oats",
+    ]
+
+    pin_entry(conn, "user-a", "oats", "breakfast", at="2026-01-04T08:00:00")
+
+    assert [row["entry"] for row in get_top_used(conn, "user-a")] == [
+        "oats", "eggs", "soup",
+    ]
+
+
+def test_the_most_recently_pinned_entry_leads_the_pinned_group(tmp_path):
+    """Two pins order by their stamps, not by recency of use: soup was the
+    more recently used entry, but oats carries the newer pin."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "soup", "dinner", 200, at="2026-01-02T18:00:00")
+    record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+
+    pin_entry(conn, "user-a", "soup", "dinner", at="2026-01-03T09:00:00")
+    pin_entry(conn, "user-a", "oats", "breakfast", at="2026-01-04T09:00:00")
+
+    assert [row["entry"] for row in get_top_used(conn, "user-a")] == ["oats", "soup"]
+
+
+def test_unpinning_restores_the_pure_recency_order(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, "user-a", "oats", "breakfast", 300, at="2026-01-01T07:00:00")
+    record_use(conn, "user-a", "eggs", "lunch", 150, at="2026-01-03T12:00:00")
+
+    pin_entry(conn, "user-a", "oats", "breakfast", at="2026-01-04T08:00:00")
+    assert [row["entry"] for row in get_top_used(conn, "user-a")] == ["oats", "eggs"]
+
+    unpin_entry(conn, "user-a", "oats", "breakfast")
+
+    assert [row["entry"] for row in get_top_used(conn, "user-a")] == ["eggs", "oats"]
+
+
+def test_pinned_rows_consume_the_limit_slots(tmp_path):
+    """Pins share the window: a pinned row takes a slot like any other, and
+    the entry recency would have dropped is what falls off the end."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    for index, entry in enumerate(
+        ["eggs", "oats", "toast", "fruit", "coffee", "soup"], start=1
+    ):
+        record_use(conn, "user-a", entry, "meal", 100, at=f"2026-01-0{index}T08:00:00")
+
+    # Recency alone: soup, coffee, fruit, toast, oats — eggs falls off.
+    assert [row["entry"] for row in get_top_used(conn, "user-a")] == [
+        "soup", "coffee", "fruit", "toast", "oats",
+    ]
+
+    pin_entry(conn, "user-a", "eggs", "meal", at="2026-01-07T08:00:00")
+
+    top = get_top_used(conn, "user-a")
+    assert len(top) == 5
+    assert [row["entry"] for row in top] == [
+        "eggs", "soup", "coffee", "fruit", "toast",
+    ]
 
 
 # --- the slot write: upsert on (day, meal-time, entry) --------------------
