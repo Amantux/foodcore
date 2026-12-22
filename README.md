@@ -437,21 +437,23 @@ so the tests import exactly what a host app imports — **unconditionally**, so 
 copy of foodcore already installed on the machine cannot shadow the checkout and
 leave you testing code you are not editing.
 
-### The install acceptance test
+### The install acceptance test (CI: `installed-artifact`)
 
 The checkout suite cannot see packaging defects: a subpackage missing from
-`pyproject.toml`'s `packages` list is right there on disk and only vanishes from
-an installed wheel. Run this before calling any foodcore change done:
+`pyproject.toml`'s `packages` list is right there on disk and only vanishes
+from an installed wheel, and the reference dataset is package DATA that a
+pyproject edit can silently drop. Running the suite from the checkout cannot
+see them either way — the `conftest.py` shim above makes the source tree
+answer for `import foodcore`, so even a pytest run with a wheel installed
+still tests the tree, not the artifact.
 
-```bash
-python3 -m venv /tmp/fc && /tmp/fc/bin/pip -q install ./foodcore
-/tmp/fc/bin/python - <<'EOF'
-import importlib, foodcore
-for banned in ("flask", "sqlalchemy", "alembic"):
-    assert importlib.util.find_spec(banned) is None, banned
-for sub in ("datasets", "units", "cli", "sources.usda", "rules.allergens_v1"):
-    importlib.import_module(f"foodcore.{sub}")
-d = foodcore.load_dataset()                       # bundled fallback
-print(d.portion_grams("internal:water", "cup", version=foodcore.rule_version("convert")))
-EOF
-```
+So CI verifies the artifact the hosts actually consume, in a job separate
+from the checkout suite: `python -m build` produces the wheel and sdist,
+`wheelcheck/check_wheel.py` inspects them against the tree (the dataset
+shipped at full size, every subpackage present, no top-level `app/`
+entries), the wheel goes into a fresh venv whose `pip freeze` must show only
+pip/setuptools/wheel before pytest is even installed, and
+`wheelcheck/test_wheel.py` then runs from outside the checkout with the
+checkout off `sys.path` — zero skips by construction, so a wheel that cannot
+load its bundled dataset fails the job. See `wheelcheck/README.md` for the
+local recipe; run it before calling any packaging-affecting change done.
