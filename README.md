@@ -218,6 +218,19 @@ unmapped — nothing is dropped silently, and that report is stored on the
 snapshot's `SourceRecord.notes` so months later you can still see what the
 dataset does *not* contain.
 
+Before pointing a host at a dataset file, validate it:
+
+```bash
+python3 -m foodcore.cli check --dataset /config/mymeal/foodcore.sqlite
+```
+
+`check` runs the conformance rules over the file — the layout the schema
+declares, then the content rules — each finding carrying a stable id
+(`structure`, `food_key_format`, `nutrient_undeclared`, …). It resolves the
+dataset exactly like `info` does (explicit path → `$FOODCORE_DATASET` → the
+bundled minimal file), prints one line per finding, and exits 0 when the file
+is clean, 1 when any finding exists.
+
 **Ambiguity is refused, one layer down.** `portion_grams` applies the same
 refuse-rather-than-fabricate rule the conversion engine does, so it has three
 failure reasons, not one — and `convert_text`'s food matcher adds a fourth when

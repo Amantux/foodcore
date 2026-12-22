@@ -56,13 +56,14 @@ inside one file — the ``source`` table is keyed ``(provider, dataset_version)`
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sqlite3
 import tempfile
 import threading
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, NamedTuple, Sequence
 
 from .provenance import Outcome, Provenance, ReaskOption, Resolved, Unresolved
 from .registry import SourceRecord
@@ -174,6 +175,105 @@ class DatasetError(Exception):
     A *curated* message: it names the path and the schema version, never the
     underlying driver text.
     """
+
+
+# --------------------------------------------------------------------------
+# The structure contract: the layout _SCHEMA declares, checked at construction
+# --------------------------------------------------------------------------
+
+class Finding(NamedTuple):
+    """One conformance violation: which rule fired, and why.
+
+    ``detail`` is ONE host-readable line — never raw sqlite3 driver text: no
+    exception repr, no driver message, not even the exception type name. A
+    host app may print or log these verbatim.
+    """
+
+    rule_id: str
+    detail: str
+
+
+def _table_layout(conn: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
+    """``{table: column names}`` read from an open connection — metadata only.
+
+    ``sqlite_master`` and ``PRAGMA table_info`` and nothing else: no row is
+    scanned, so the cost is the same on the bundled 3-row file and on a
+    300k-row export. Names beginning ``sqlite_`` are SQLite's own internals
+    and are excluded. INDEXES are deliberately NOT part of the contract:
+    they are performance artifacts, and every query in this module stays
+    correct without them.
+    """
+    tables = [row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master "
+        "WHERE type = 'table' AND name NOT GLOB 'sqlite[_]*'"
+    )]
+    layout: dict[str, tuple[str, ...]] = {}
+    for name in tables:
+        # The name is quoted as an identifier, with any embedded double-quote
+        # doubled, so a table name from a drifted file cannot break the
+        # PRAGMA's syntax — a drifted file is exactly where names get weird.
+        quoted = name.replace('"', '""')
+        layout[name] = tuple(
+            row[1] for row in conn.execute(f'PRAGMA table_info("{quoted}")')
+        )
+    return layout
+
+
+@functools.cache
+def _expected_layout() -> dict[str, tuple[str, ...]]:
+    """The layout ``_SCHEMA`` declares — derived, never restated.
+
+    The DDL is the single source of truth: this executes it into a throwaway
+    in-memory database and reads the result back through the same
+    ``_table_layout`` used on real files, so there is no second hand-written
+    layout declaration that could drift from the first. Cached because the
+    construction gate runs on every ``Dataset`` and the DDL is constant for
+    the life of the process.
+    """
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(_SCHEMA)
+        return _table_layout(conn)
+    finally:
+        conn.close()
+
+
+def _structure_findings(conn: sqlite3.Connection) -> list[Finding]:
+    """Every way ``conn``'s layout has drifted from ``_SCHEMA``, one each.
+
+    Compared per table by SET: a missing table, an extra table, a missing
+    column, an extra column. Column ORDER is not a violation — every query
+    in this module names its columns, so reordering them changes no answer.
+    """
+    expected = _expected_layout()
+    actual = _table_layout(conn)
+    findings: list[Finding] = []
+    for table in sorted(set(expected) - set(actual)):
+        findings.append(Finding("structure", f"table {table!r} is missing"))
+    for table in sorted(set(actual) - set(expected)):
+        findings.append(Finding("structure", f"table {table!r} is extra"))
+    for table in sorted(set(expected) & set(actual)):
+        want = expected[table]
+        have = set(actual[table])
+        for column in want:
+            if column not in have:
+                findings.append(Finding(
+                    "structure",
+                    f"table {table!r} is missing column {column!r}",
+                ))
+        for column in actual[table]:
+            if column not in want:
+                findings.append(Finding(
+                    "structure",
+                    f"table {table!r} has extra column {column!r}",
+                ))
+    return findings
+
+
+#: How many discrepancies a construction-time refusal lists before pointing
+#: at the rest: a drifted file can have dozens, and the operator needs the
+#: shape of the problem, not an exhaustive census of it.
+_MAX_LISTED_FINDINGS = 5
 
 
 # --------------------------------------------------------------------------
@@ -410,6 +510,36 @@ class Dataset:
                 f"{self._schema_version}, but this foodcore reads schema "
                 f"{SCHEMA_VERSION}. Rebuild it with "
                 "`python3 -m foodcore.cli build-usda`, or upgrade foodcore."
+            )
+        # Right version, drifted layout: a file can declare schema 3 and
+        # still have lost a column or a table to a hand-edit, a
+        # half-applied migration, or a writer from another build — and then
+        # every lookup fails with the generic 'unusable' hours later. Fail
+        # HERE instead, naming the discrepancy: the module's rule is to fail
+        # at construction, not at the first lookup. The version check ABOVE
+        # must stay first — a file with no meta table keeps failing through
+        # _meta/_query the way it does today; this gate only fires when the
+        # version read succeeded. Metadata-only (sqlite_master + PRAGMA
+        # table_info), so the gate costs nothing beside the version read.
+        try:
+            findings = _structure_findings(self._connect())
+        except sqlite3.Error:
+            # Curated like every other boundary in this module: the driver's
+            # text never escapes, and a layout that cannot even be read is a
+            # file this foodcore cannot serve.
+            raise DatasetError(
+                f"the table layout of {self._describe()} could not be read. "
+                "Rebuild it with `python3 -m foodcore.cli build-usda`."
+            ) from None
+        if findings:
+            listed = "; ".join(f.detail for f in findings[:_MAX_LISTED_FINDINGS])
+            if len(findings) > _MAX_LISTED_FINDINGS:
+                listed += f"; … and {len(findings) - _MAX_LISTED_FINDINGS} more"
+            raise DatasetError(
+                f"{self._describe()} declares dataset schema "
+                f"{self._schema_version}, but its layout does not match "
+                f"that schema: {listed}. Rebuild it with "
+                "`python3 -m foodcore.cli build-usda`."
             )
         self._sources = self._read_sources()
 
@@ -850,6 +980,27 @@ class Dataset:
 # Loading
 # --------------------------------------------------------------------------
 
+def _resolve_candidate(path: str | os.PathLike[str] | None) -> str | None:
+    """The explicit-path → ``$FOODCORE_DATASET`` resolution, shared by
+    ``load_dataset`` and ``check_dataset``.
+
+    Returns the configured path, or ``None`` when nothing is configured (the
+    caller then falls back to the bundled dataset). Raises the same curated
+    ``DatasetError`` when a configured path is absent, so both entry points
+    refuse a stale configuration identically. The environment variable is
+    still checked ONLY when no explicit path is given — never as a default
+    location.
+    """
+    candidate = str(path) if path is not None else os.environ.get(DATASET_ENV_VAR, "").strip()
+    if candidate and not os.path.isfile(candidate):
+        raise DatasetError(
+            f"no foodcore dataset at {candidate!r}. Build one with "
+            "`python3 -m foodcore.cli build-usda --fdc-dir <dir> --out "
+            f"{candidate}`."
+        )
+    return candidate or None
+
+
 def load_dataset(path: str | os.PathLike[str] | None = None, *,
                  allow_minimal: bool = True) -> Dataset:
     """Open the reference dataset the host app owns.
@@ -862,14 +1013,8 @@ def load_dataset(path: str | os.PathLike[str] | None = None, *,
     Pass ``allow_minimal=False`` to refuse the fallback — a host that has
     imported a real dataset wants a loud failure, not silently thin answers.
     """
-    candidate = str(path) if path is not None else os.environ.get(DATASET_ENV_VAR, "").strip()
+    candidate = _resolve_candidate(path)
     if candidate:
-        if not os.path.isfile(candidate):
-            raise DatasetError(
-                f"no foodcore dataset at {candidate!r}. Build one with "
-                "`python3 -m foodcore.cli build-usda --fdc-dir <dir> --out "
-                f"{candidate}`."
-            )
         return Dataset(candidate)
     if not allow_minimal:
         raise DatasetError(
@@ -907,6 +1052,279 @@ def bundled_dataset() -> Dataset:
     return Dataset(
         None, is_minimal=True, _populate=lambda conn: _write(conn, records)
     )
+
+
+# --------------------------------------------------------------------------
+# The file-time conformance gate: check_dataset and its content rules
+# --------------------------------------------------------------------------
+#
+# ``load_dataset`` refuses a file it cannot SERVE, and the importer-time
+# vocabulary guard (test_importer_targets_are_a_subset_of_the_declared_registry)
+# proves the USDA adapter only emits declared nutrient ids. Between those two
+# sits a gap: any OTHER builder's file can be well-formed, open cleanly, and
+# still carry content no consumer can read — an undeclared nutrient, a zero
+# portion weight, a food key that is not ``<provider>:<source_id>``. These
+# rules close the gap for any file, from any builder.
+#
+# One named function per rule, ``(conn) -> list[Finding]``, registered in
+# ``_CONTENT_RULES``. Every rule reads RAW rows with plain SQL and never
+# constructs a SourceRecord or calls ``_read_sources``: a host file naming an
+# unknown provider must still be checkable, because refusing the vocabulary
+# is ``_read_sources``' job at construction, not this gate's.
+
+def _rule_nutrient_undeclared(conn: sqlite3.Connection) -> list[Finding]:
+    """Every ``nutrient.nutrient`` must be a key of ``nutrition.NUTRIENTS``.
+
+    Ids are lower-cased on the way in (``_only(..., lower=('nutrient',))``),
+    so the stored value is compared to the registry directly. One finding per
+    DISTINCT undeclared id, naming one example food_key.
+    """
+    # Lazy INSIDE the rule body: this module must have NO module-scope import
+    # of an engine (the ledger test parses the AST to prove it), and the
+    # nutrient registry lives in one.
+    from .nutrition import NUTRIENTS
+
+    return [
+        Finding(
+            "nutrient_undeclared",
+            f"nutrient {nutrient!r} is not declared by the nutrition registry "
+            f"(first seen on food {example!r})",
+        )
+        for nutrient, example in conn.execute(
+            "SELECT nutrient, MIN(food_key) FROM nutrient GROUP BY nutrient"
+        )
+        if nutrient not in NUTRIENTS
+    ]
+
+
+def _rule_portion_grams_nonpositive(conn: sqlite3.Connection) -> list[Finding]:
+    """``grams <= 0`` — the weight a portion is measured for. ``_portion_row``
+    refuses it at build time and the schema does not constrain it, so a file
+    from another writer can carry it. One finding per row."""
+    return [
+        Finding(
+            "portion_grams_nonpositive",
+            f"portion of food {food_key!r} measure {measure!r} (source "
+            f"{source_id!r}) has grams {grams}",
+        )
+        for food_key, measure, grams, source_id in conn.execute(
+            "SELECT food_key, measure, grams, source_id FROM portion "
+            "WHERE grams <= 0"
+        )
+    ]
+
+
+def _rule_portion_method_empty(conn: sqlite3.Connection) -> list[Finding]:
+    """Empty or whitespace-only ``portion.method`` — a measurement nobody can
+    cite in a Provenance. One finding per row."""
+    findings: list[Finding] = []
+    for food_key, measure, method, source_id in conn.execute(
+        "SELECT food_key, measure, method, source_id FROM portion"
+    ):
+        if not str(method or "").strip():
+            findings.append(Finding(
+                "portion_method_empty",
+                f"portion of food {food_key!r} measure {measure!r} (source "
+                f"{source_id!r}) has an empty method",
+            ))
+    return findings
+
+
+def _rule_portion_confidence_out_of_range(
+        conn: sqlite3.Connection) -> list[Finding]:
+    """``portion.confidence`` outside [0, 1]. The boundaries themselves are
+    valid — the bundled file ships 1.0. One finding per row."""
+    return [
+        Finding(
+            "portion_confidence_out_of_range",
+            f"portion of food {food_key!r} measure {measure!r} (source "
+            f"{source_id!r}) has confidence {confidence}, outside [0, 1]",
+        )
+        for food_key, measure, confidence, source_id in conn.execute(
+            "SELECT food_key, measure, confidence, source_id FROM portion "
+            "WHERE confidence < 0 OR confidence > 1"
+        )
+    ]
+
+
+def _rule_food_key_format(conn: sqlite3.Connection) -> list[Finding]:
+    """``food.key`` must be ``'<provider>:<source_id>'`` — the stable identity
+    every portion and nutrient row joins on, and the identifier host apps
+    store. One finding per row."""
+    return [
+        Finding(
+            "food_key_format",
+            f"food key {key!r} is not '{provider}:{source_id}' (the "
+            "'<provider>:<source_id>' form)",
+        )
+        for key, provider, source_id in conn.execute(
+            "SELECT key, provider, source_id FROM food "
+            "WHERE key <> provider || ':' || source_id"
+        )
+    ]
+
+
+def _rule_food_key_duplicate(conn: sqlite3.Connection) -> list[Finding]:
+    """Duplicate ``food.key`` values — a safety net. The primary key prevents
+    this in any file built through ``build_dataset``; the rule fires for files
+    whose layout was hand-edited to drop it. One finding per duplicated key."""
+    return [
+        Finding(
+            "food_key_duplicate",
+            f"food key {key!r} appears {count} times",
+        )
+        for key, count in conn.execute(
+            "SELECT key, COUNT(*) FROM food GROUP BY key HAVING COUNT(*) > 1"
+        )
+    ]
+
+
+def _rule_source_provenance_missing(conn: sqlite3.Connection) -> list[Finding]:
+    """Empty or whitespace-only ``source.dataset_version`` /
+    ``source.retrieved_at`` — without them a stored value cannot be traced to
+    the snapshot it came from. ``SourceRecord`` refuses both at construction;
+    this checks any builder's FILE. One finding per source row, naming which
+    fields are missing."""
+    findings: list[Finding] = []
+    for provider, dataset_version, retrieved_at in conn.execute(
+        "SELECT provider, dataset_version, retrieved_at FROM source"
+    ):
+        missing = [
+            name
+            for name, value in (
+                ("dataset_version", dataset_version),
+                ("retrieved_at", retrieved_at),
+            )
+            if not str(value or "").strip()
+        ]
+        if missing:
+            findings.append(Finding(
+                "source_provenance_missing",
+                f"source {provider!r} is missing {' and '.join(missing)}",
+            ))
+    return findings
+
+
+def _rule_record_count_mismatch(conn: sqlite3.Connection) -> list[Finding]:
+    """A source row that promises more records than the file holds.
+
+    Deliberately ONE-DIRECTIONAL, and only for unambiguous files:
+
+    * ``record_count = 0`` is the default and means "no claim" — never
+      flagged, because snapshot tests and hand-built files carry it alongside
+      food rows;
+    * under-reporting (fewer claimed than present) is never a finding — it
+      loses nothing;
+    * a provider with SEVERAL source rows is skipped: food rows carry no
+      ``dataset_version``, so when a file holds two snapshots of one provider
+      the food count cannot be attributed to either row;
+    * otherwise ``record_count > COUNT(*) FROM food WHERE provider = ?`` is an
+      over-promise: the snapshot claims records that are not there.
+    """
+    return [
+        Finding(
+            "record_count_mismatch",
+            f"source {provider!r} ({dataset_version!r}) claims "
+            f"{record_count} records but the file holds {actual}",
+        )
+        for provider, dataset_version, record_count, actual in conn.execute(
+            "SELECT s.provider, s.dataset_version, s.record_count, "
+            "       (SELECT COUNT(*) FROM food f WHERE f.provider = s.provider) "
+            "FROM source s "
+            "WHERE s.record_count > 0 "
+            "  AND (SELECT COUNT(*) FROM source s2 "
+            "       WHERE s2.provider = s.provider) = 1 "
+            "  AND s.record_count > (SELECT COUNT(*) FROM food f "
+            "                        WHERE f.provider = s.provider)"
+        )
+    ]
+
+
+#: The content rules, in the order they run: (rule_id, function) pairs.
+_CONTENT_RULES: tuple[tuple[str, Callable[[sqlite3.Connection], list[Finding]]], ...] = (
+    ("nutrient_undeclared", _rule_nutrient_undeclared),
+    ("portion_grams_nonpositive", _rule_portion_grams_nonpositive),
+    ("portion_method_empty", _rule_portion_method_empty),
+    ("portion_confidence_out_of_range", _rule_portion_confidence_out_of_range),
+    ("food_key_format", _rule_food_key_format),
+    ("food_key_duplicate", _rule_food_key_duplicate),
+    ("source_provenance_missing", _rule_source_provenance_missing),
+    ("record_count_mismatch", _rule_record_count_mismatch),
+)
+
+
+def _conformance_findings(conn: sqlite3.Connection, describe: str) -> list[Finding]:
+    """The structure comparison, then every content rule — the whole gate.
+
+    A readable database whose layout or content drifted RETURNS findings and
+    never raises. A rule that cannot even run — the layout it queries drifted
+    away from under it — degrades to one Finding carrying the rule's OWN id,
+    never the driver's text and never a traceback; the structure findings say
+    what actually moved.
+    """
+    # Plain tuples, not sqlite3.Row: the rules unpack values positionally.
+    conn.row_factory = None
+    try:
+        findings = _structure_findings(conn)
+    except sqlite3.Error as exc:
+        # The file opened but cannot be READ at all — corrupt pages, not a
+        # layout that drifted. Curated like _connect: the host sees what to
+        # do, not the driver's text.
+        raise DatasetError(
+            f"could not open the foodcore dataset at {describe}: "
+            f"{type(exc).__name__}. Rebuild it with "
+            "`python3 -m foodcore.cli build-usda`."
+        ) from None
+    for rule_id, rule in _CONTENT_RULES:
+        try:
+            findings.extend(rule(conn))
+        except sqlite3.Error:
+            findings.append(Finding(
+                rule_id,
+                "could not be evaluated: the file layout drifted — see the "
+                "structure finding(s)",
+            ))
+    return findings
+
+
+def check_dataset(path: str | os.PathLike[str] | None = None) -> list[Finding]:
+    """Every way a dataset FILE has drifted from what foodcore guarantees.
+
+    The file-time conformance gate. Returns one ``Finding`` per violation —
+    an empty list is the all-clear — for the content rules in
+    ``_CONTENT_RULES``, after the structure comparison.
+
+    Resolution order is ``load_dataset``'s: explicit ``path`` →
+    ``$FOODCORE_DATASET`` → the bundled minimal fallback. A configured path
+    that is absent, or a file that cannot be opened or read at all, raises the
+    same curated ``DatasetError``; a file that CAN be read returns its
+    findings instead of raising. The file is opened read-only (the
+    ``_connect`` idiom) and never written.
+    """
+    candidate = _resolve_candidate(path)
+    if candidate:
+        try:
+            conn = sqlite3.connect(f"file:{candidate}?mode=ro", uri=True)
+        except sqlite3.Error as exc:
+            # Curated like every other boundary in this module.
+            raise DatasetError(
+                f"could not open the foodcore dataset at {candidate!r}: "
+                f"{type(exc).__name__}. Rebuild it with "
+                "`python3 -m foodcore.cli build-usda`."
+            ) from None
+        try:
+            return _conformance_findings(conn, repr(candidate))
+        finally:
+            conn.close()
+    # Nothing configured: the bundled payload, through the SAME write path
+    # (bundled_dataset builds via _write), checked on its in-memory
+    # connection — so the gate covers the fallback too.
+    dataset = bundled_dataset()
+    conn = dataset._connect()
+    try:
+        return _conformance_findings(conn, dataset._describe())
+    finally:
+        conn.close()
 
 
 # --------------------------------------------------------------------------
