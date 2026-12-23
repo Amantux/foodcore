@@ -24,6 +24,7 @@ import sys
 
 from .datasets import DatasetError, build_dataset, check_dataset, load_dataset
 from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .diary_export import DiaryExportError, restore_diary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -63,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diary = sub.add_parser(
         "diary",
-        help="the household food diary: add / list / edit / delete / import",
+        help="the household food diary: add / list / edit / delete / import / restore",
     )
     diary_commands = diary.add_subparsers(dest="diary_command", required=True)
 
@@ -119,6 +120,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     diary_import.add_argument("path", help="path to the diary CSV to import")
     diary_import.add_argument("--db", default=None, help="diary store file")
+
+    diary_restore = diary_commands.add_parser(
+        "restore",
+        help="restore a diary backup written by the diary export",
+    )
+    diary_restore.add_argument("path", help="path to the diary backup JSON to restore")
+    diary_restore.add_argument("--db", default=None,
+                               help="entries database to restore into (no default)")
 
     args = parser.parse_args(argv)
     if args.command == "build-usda":
@@ -228,7 +237,9 @@ def _diary(args) -> int:
         return _diary_edit(args)
     if args.diary_command == "delete":
         return _diary_delete(args)
-    return _diary_import(args)
+    if args.diary_command == "import":
+        return _diary_import(args)
+    return _diary_restore(args)
 
 
 def _diary_list(args) -> int:
@@ -312,6 +323,26 @@ def _diary_import(args) -> int:
         print(f"foodcore: {exc}", file=sys.stderr)
         return 1
     print(f"imported {count} entries from {args.path}")
+    return 0
+
+
+def _diary_restore(args) -> int:
+    if args.db is None:
+        # The backup restores into the export format's entries table — not the
+        # built-in diary store, whose shape the backup would not fit. Restore
+        # names its target rather than falling back to a default store, so an
+        # unnamed target is a plain refusal, not a guessed file.
+        print("foodcore: restore needs --db: name the entries database to "
+              "restore into.", file=sys.stderr)
+        return 1
+    # DiaryExportError is caught by name: it subclasses Exception, not
+    # ValueError, so the tuple below would not catch it otherwise.
+    try:
+        summary = restore_diary(args.db, args.path)
+    except (DiaryExportError, ValueError, OSError, sqlite3.Error) as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    print(f"restored {summary['restored']} entries")
     return 0
 
 

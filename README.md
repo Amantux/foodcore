@@ -361,6 +361,41 @@ occurrence — longest first, so no overlapping tail survives — with the stabl
 message are already free of bearer material; the store file is the host's own
 to keep.
 
+## Getting a backup back in
+
+The diary export writes one versioned JSON document — `schemaVersion`, the
+entries under `entries`, and the explicit `tombstone` marker when the diary
+holds none. That document is the backup, and `restore_diary` is its read path
+back; the CLI exposes it as:
+
+```
+foodcore diary restore <path> --db <entries-db>
+```
+
+`--db` names the database to restore into — the export format's entries
+table, the very table `export_diary` reads. A successful restore prints the
+count of entries it wrote. Restore has no default target: the built-in CLI
+store is a different shape, so the target is named explicitly, and a database
+whose entries table does not match the backup is refused rather than papered
+over.
+
+The whole document is validated before the database is opened, so every
+refusal leaves the store untouched, prints one plain-language reason on
+stderr, and exits 1:
+
+- a **tombstoned** backup — the document a purge leaves behind — is refused:
+  restoring it must not resurrect the entries the purge deleted;
+- a `schemaVersion` this build does not restore is refused, not guessed at;
+- missing or unknown document or entry keys, a non-text field, or a
+  provenance outside the diary's vocabulary is refused — the shape is closed;
+- a file that is not valid JSON, or not a single JSON object, is refused.
+
+The write is one additive transaction keyed by `entryId`: restoring the same
+backup twice never duplicates — the second run writes nothing, and its summary
+reports the already-present entries as `skipped`. The returned summary carries
+counts and the schema version only — `restored`, `skipped`, `schemaVersion` —
+no paths, no machine artifacts.
+
 ## The diary
 
 The household food diary (`app/diary/`) is the user's own log of what was eaten,

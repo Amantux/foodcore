@@ -14,14 +14,22 @@ The export reads the diary's entries table — the live store — and nothing el
 Undo snapshots, favourites and the last-used cache are derived stores, and are
 not part of the export's view, so a stale snapshot cannot resurrect a record the
 purge already cleared.
+
+The restore is the format's read path back: ``restore_diary`` validates the
+whole backup before it opens the database, so every refusal leaves the store
+untouched, and a tombstoned backup — the document a purge leaves behind — is
+refused rather than restored, so the write that records a purge can never be
+the one that writes entries back.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .diary.seam import ALLOWED_PROVENANCES
 from .purge import DIARY_PURGE_ENTRIES_TABLE
 
 __all__ = [
@@ -32,6 +40,7 @@ __all__ = [
     "DIARY_EXPORT_TOMBSTONE_KEY",
     "DiaryExportError",
     "export_diary",
+    "restore_diary",
 ]
 
 #: The schema version of the exported diary document. Bumped only on an
@@ -71,6 +80,51 @@ DIARY_EXPORT_ENTRY_KEYS: frozenset[str] = frozenset(
 
 #: The keys every exported diary document carries.
 _REQUIRED_DOCUMENT_KEYS: frozenset[str] = frozenset({"schemaVersion", "entries"})
+
+#: The entry keys whose values are plain text: every entry key but the schema
+#: version, which the export writes as an integer.
+_TEXT_ENTRY_KEYS: frozenset[str] = DIARY_EXPORT_ENTRY_KEYS - {"schemaVersion"}
+
+#: The DDL that creates the entries table the backup format writes into — the
+#: very table the export reads, column for column. No module in this package
+#: creates the table (the host apps own it); this is the one place the restore
+#: needs it to exist, and the shape is the one ``_read_entries`` reads and
+#: ``export_diary`` writes out, so the round trip — export, restore, export —
+#: is the identity.
+_RESTORE_ENTRIES_DDL = (
+    f"CREATE TABLE IF NOT EXISTS {DIARY_PURGE_ENTRIES_TABLE} ("
+    "entry_id TEXT PRIMARY KEY, "
+    "day TEXT NOT NULL, "
+    "food TEXT NOT NULL, "
+    "portion TEXT NOT NULL, "
+    "slot TEXT NOT NULL, "
+    "notes TEXT NOT NULL, "
+    "provenance TEXT NOT NULL, "
+    "created_at TEXT NOT NULL, "
+    "updated_at TEXT NOT NULL, "
+    "schema_version TEXT NOT NULL)"
+)
+
+#: The write of one backup entry: keyed by ``entry_id``, the table's primary
+#: key and the backup's idempotency key, so restoring the same backup twice
+#: writes its entries once. ``day`` and ``slot`` are written exactly as the
+#: backup carries them — never re-keyed.
+_RESTORE_UPSERT_SQL = (
+    f"INSERT INTO {DIARY_PURGE_ENTRIES_TABLE} "
+    "(entry_id, day, food, portion, slot, notes, provenance, "
+    "created_at, updated_at, schema_version) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "ON CONFLICT(entry_id) DO UPDATE SET "
+    "day = excluded.day, "
+    "food = excluded.food, "
+    "portion = excluded.portion, "
+    "slot = excluded.slot, "
+    "notes = excluded.notes, "
+    "provenance = excluded.provenance, "
+    "created_at = excluded.created_at, "
+    "updated_at = excluded.updated_at, "
+    "schema_version = excluded.schema_version"
+)
 
 
 class DiaryExportError(Exception):
@@ -194,3 +248,208 @@ def export_diary(
     _validate_document(document)
     Path(dest_path).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     return document
+
+
+def _load_backup(source_path: str | Path) -> dict[str, Any]:
+    """Read the backup file as a JSON document, refusing anything else.
+
+    An unreadable path is the caller's problem and propagates as ``OSError``;
+    a file that does not hold a single JSON object is the backup format's
+    problem and is refused here.
+    """
+    try:
+        document = json.loads(Path(source_path).read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        raise DiaryExportError(
+            "the diary backup is not valid JSON: the file could not be read "
+            "as an exported diary document."
+        ) from None
+    if not isinstance(document, dict):
+        raise DiaryExportError(
+            "the diary backup must be a single JSON object: the exported diary "
+            "document is an object, not a list or a bare value."
+        )
+    return document
+
+
+def _is_supported_schema_version(value: Any) -> bool:
+    """True only for the one schema version this build restores.
+
+    ``True`` is an ``int`` in Python, so the boolean is excluded by name: a
+    backup carrying ``true`` where the version belongs is refused rather than
+    read as version 1.
+    """
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value == DIARY_EXPORT_SCHEMA_VERSION
+    )
+
+
+def _validate_backup(document: dict[str, Any]) -> None:
+    """Refuse the documents only a backup may be refused for.
+
+    The closed document shape is the shared ``_validate_document``'s business;
+    this is what the restore adds on top of it — the tombstone, the versions,
+    and the entries' closed shape — all of it before the database is opened.
+    """
+    if DIARY_EXPORT_TOMBSTONE_KEY in document:
+        raise DiaryExportError(
+            "the diary backup is tombstoned: it records a diary the purge has "
+            "cleared, and restoring it must not resurrect the entries the "
+            "purge deleted."
+        )
+    if not _is_supported_schema_version(document["schemaVersion"]):
+        raise DiaryExportError(
+            "the diary backup carries a schema version this foodcore does not "
+            f"restore: only version {DIARY_EXPORT_SCHEMA_VERSION} is supported."
+        )
+    entries = document["entries"]
+    if not isinstance(entries, list):
+        raise DiaryExportError(
+            "the diary backup's entries must be a list: the exported diary "
+            "writes its entries as a list."
+        )
+    for position, entry in enumerate(entries, start=1):
+        _validate_entry(entry, position)
+
+
+def _validate_entry(entry: Any, position: int) -> None:
+    """Refuse one backup entry that is not the closed entry shape."""
+    if not isinstance(entry, dict):
+        raise DiaryExportError(
+            f"the diary backup's entries must each be a JSON object: entry "
+            f"{position} is not."
+        )
+    keys = set(entry)
+    missing = DIARY_EXPORT_ENTRY_KEYS - keys
+    if missing:
+        raise DiaryExportError(
+            f"the diary backup's entry {position} is missing required key(s): "
+            f"{', '.join(sorted(missing))}."
+        )
+    unknown = keys - DIARY_EXPORT_ENTRY_KEYS
+    if unknown:
+        raise DiaryExportError(
+            f"the diary backup's entry {position} may only carry "
+            f"{sorted(DIARY_EXPORT_ENTRY_KEYS)}: {', '.join(sorted(unknown))}."
+        )
+    for key in sorted(_TEXT_ENTRY_KEYS):
+        if not isinstance(entry[key], str):
+            raise DiaryExportError(
+                f"the diary backup's entry {position} carries a non-text value "
+                f"for {key}: the exported diary writes it as text."
+            )
+    if entry["provenance"] not in ALLOWED_PROVENANCES:
+        raise DiaryExportError(
+            "the diary backup's entry carries a provenance the diary does not "
+            "allow."
+        )
+    if not _is_supported_schema_version(entry["schemaVersion"]):
+        raise DiaryExportError(
+            f"the diary backup's entry {position} carries a schema version this "
+            "foodcore does not restore: only version "
+            f"{DIARY_EXPORT_SCHEMA_VERSION} is supported."
+        )
+
+
+def _entry_row(entry: dict[str, Any]) -> tuple[str, ...]:
+    """The stored-row form of one validated backup entry, in column order.
+
+    The schema version is written as text, exactly as the table stores it, so
+    the export's ``int(row["schema_version"])`` reads it back unchanged.
+    """
+    return (
+        entry["entryId"],
+        entry["day"],
+        entry["food"],
+        entry["portion"],
+        entry["slot"],
+        entry["notes"],
+        entry["provenance"],
+        entry["createdAt"],
+        entry["updatedAt"],
+        str(entry["schemaVersion"]),
+    )
+
+
+def _write_entries(
+    entries_db_path: str,
+    entries: list[dict[str, Any]],
+) -> dict[str, int]:
+    """Write the validated backup entries into the entries table, additively.
+
+    One transaction for the whole write: a failure part-way through leaves
+    nothing behind. Rows the database holds but the backup does not are left
+    alone — replace and delete semantics are out of scope.
+    """
+    restored = 0
+    skipped = 0
+    conn = _connect(entries_db_path)
+    try:
+        conn.execute("BEGIN")
+        conn.execute(_RESTORE_ENTRIES_DDL)
+        for entry in entries:
+            row = conn.execute(
+                "SELECT entry_id, day, food, portion, slot, notes, provenance, "
+                "created_at, updated_at, schema_version FROM "
+                f"{DIARY_PURGE_ENTRIES_TABLE} WHERE entry_id = ?",
+                (entry["entryId"],),
+            ).fetchone()
+            if row is not None and tuple(row) == _entry_row(entry):
+                # The stored row already carries exactly what the backup
+                # writes: no write is issued, and the entry counts as skipped.
+                skipped += 1
+                continue
+            conn.execute(_RESTORE_UPSERT_SQL, _entry_row(entry))
+            restored += 1
+        conn.execute("COMMIT")
+    except sqlite3.Error:
+        with suppress(sqlite3.Error):
+            conn.execute("ROLLBACK")
+        raise DiaryExportError(
+            "the foodcore diary restore could not write the backup's entries: "
+            "the database refused the write."
+        ) from None
+    finally:
+        conn.close()
+    return {
+        "restored": restored,
+        "skipped": skipped,
+        "schemaVersion": DIARY_EXPORT_SCHEMA_VERSION,
+    }
+
+
+def restore_diary(
+    entries_db_path: str,
+    source_path: str | Path,
+) -> dict[str, int]:
+    """Read a diary backup back into the entries table at ``entries_db_path``.
+
+    The reader of the format ``export_diary`` writes. The whole document is
+    validated before the database is opened, so every refusal leaves the store
+    untouched: a backup that is not valid JSON, is not a single JSON object, is
+    not the closed document shape, carries a schema version this build does not
+    restore, or holds an entry outside the closed entry shape — a key the
+    format does not carry, a non-text field, a provenance the diary does not
+    allow — is refused with a plain-language reason.
+
+    A tombstoned backup is refused outright: the tombstone records a diary the
+    purge has cleared, and restoring it must not resurrect the entries the
+    purge deleted.
+
+    The write is one transaction and additive only: each entry is written by
+    ``entry_id`` — the table's primary key and the backup's idempotency key —
+    with ``day`` and ``slot`` written exactly as the backup carries them, and
+    rows the database holds but the backup does not are left alone. Restoring
+    the same backup twice writes its entries once: the second restore finds
+    every row already matching and issues no write.
+
+    Returns ``{"restored": .., "skipped": .., "schemaVersion": ..}`` — the
+    count of entries written, the count already matching, and the document's
+    schema version. Nothing else: no paths, no machine artifacts.
+    """
+    document = _load_backup(source_path)
+    _validate_document(document)
+    _validate_backup(document)
+    return _write_entries(entries_db_path, document["entries"])

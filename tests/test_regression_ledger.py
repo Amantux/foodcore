@@ -191,6 +191,19 @@ LEDGER = [
             "test_no_detail_contains_a_machine_artifact"
         ),
     ),
+    Regression(
+        pr="#46",
+        idea="idea 397",
+        invariant=(
+            "a purged (tombstoned) diary backup is refused by the restore, "
+            "and restoring a backup never resurrects the entries the purge "
+            "deleted"
+        ),
+        guard=(
+            "tests/test_diary_export.py::"
+            "test_a_tombstoned_backup_is_refused_and_restores_nothing"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

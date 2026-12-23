@@ -5,6 +5,7 @@ invented ids and weights — they exercise the importer's structure, not USDA's
 numbers, and nothing from them is ever shipped. (The REAL rows live in
 `tests/fixtures/usda_fdc_sample` and are asserted in `test_usda.py`.)
 """
+import json
 import os
 import sqlite3
 
@@ -13,6 +14,8 @@ import pytest
 from foodcore import load_dataset, rule_version
 from foodcore.cli import main
 from foodcore.diary import db as diary_store
+from foodcore.diary_export import DIARY_EXPORT_SCHEMA_VERSION, export_diary
+from foodcore.purge import full_delete
 from foodcore.sources.usda import UsdaImportError, load_fdc_csv
 
 VERSION = rule_version("convert")
@@ -419,3 +422,169 @@ def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):
     assert "2026-11-27" in out
     assert "Herbal tea" in out
     assert "total: 0" in out
+
+
+# --- the diary restore CLI -------------------------------------------------
+
+#: One well-formed backup entry, in the shape ``export_diary`` writes.
+_RESTORE_ENTRY = {
+    "entryId": "e1",
+    "day": "2026-11-26",
+    "food": "rice, cooked",
+    "portion": "1 cup",
+    "slot": "dinner",
+    "notes": "",
+    "provenance": "manual",
+    "createdAt": "2026-11-26T10:00:00",
+    "updatedAt": "2026-11-26T10:00:00",
+    "schemaVersion": DIARY_EXPORT_SCHEMA_VERSION,
+}
+
+
+def _seed_export_db(db_path):
+    """A database in the export format's shape: the very entries table
+    ``export_diary`` reads and ``restore_diary`` writes into."""
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS entries ("
+        "entry_id TEXT PRIMARY KEY, "
+        "day TEXT NOT NULL, "
+        "food TEXT NOT NULL, "
+        "portion TEXT NOT NULL, "
+        "slot TEXT NOT NULL, "
+        "notes TEXT NOT NULL, "
+        "provenance TEXT NOT NULL, "
+        "created_at TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL, "
+        "schema_version TEXT NOT NULL);"
+    )
+    conn.execute(
+        "INSERT INTO entries (entry_id, day, food, portion, slot, notes, "
+        "provenance, created_at, updated_at, schema_version) VALUES "
+        "('e1', '2026-11-26', 'rice, cooked', '1 cup', 'dinner', '', 'manual', "
+        "'2026-11-26T10:00:00', '2026-11-26T10:00:00', '1')"
+    )
+    conn.commit()
+    conn.close()
+
+
+def _export_rows(db_path):
+    """Every stored entry row of an export-format database, in column order."""
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT entry_id, day, food, portion, slot, notes, provenance, "
+            "created_at, updated_at, schema_version FROM entries ORDER BY entry_id"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _write_backup(path, entries):
+    """A backup document carrying the given entries."""
+    path.write_text(
+        json.dumps({"schemaVersion": DIARY_EXPORT_SCHEMA_VERSION,
+                    "entries": entries}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_diary_restore_restores_a_backup_and_reports_the_count(tmp_path, capsys):
+    source_db = diary_db(tmp_path)
+    _seed_export_db(source_db)
+    backup = tmp_path / "diary-export.json"
+    export_diary(source_db, backup)
+
+    target = str(tmp_path / "restored.db")
+    code = main(["diary", "restore", str(backup), "--db", target])
+
+    assert code == 0
+    assert "restored 1 entries" in capsys.readouterr().out
+    # The backup's entry landed in the target, field for field.
+    assert _export_rows(target) == _export_rows(source_db)
+
+
+def test_diary_restore_refuses_a_tombstoned_backup_and_leaves_the_store_untouched(
+        tmp_path, capsys):
+    source_db = diary_db(tmp_path)
+    _seed_export_db(source_db)
+    backup = tmp_path / "purged-export.json"
+    full_delete(source_db)
+    export_diary(source_db, backup)
+
+    target = str(tmp_path / "restored.db")
+    _seed_export_db(target)
+    before = _export_rows(target)
+
+    code = main(["diary", "restore", str(backup), "--db", target])
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("foodcore:")
+    assert "tombstoned" in err
+    assert "Traceback" not in err
+    assert _export_rows(target) == before
+
+
+def test_diary_restore_on_a_missing_backup_exits_nonzero(tmp_path, capsys):
+    target = tmp_path / "restored.db"
+
+    code = main(["diary", "restore", str(tmp_path / "absent.json"),
+                 "--db", str(target)])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.startswith("foodcore:")
+    assert "absent.json" in err
+    assert "Traceback" not in err
+    # The refusal happens before the database is opened: no store is created.
+    assert not target.exists()
+
+
+def test_diary_restore_refuses_an_entry_carrying_an_unknown_key(tmp_path, capsys):
+    # kcal is not a key the export format carries: the closed shape refuses it
+    # rather than reading it as data or inventing it into the store.
+    backup = tmp_path / "backup.json"
+    _write_backup(backup, [dict(_RESTORE_ENTRY, kcal=500)])
+    target = tmp_path / "restored.db"
+
+    code = main(["diary", "restore", str(backup), "--db", str(target)])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.startswith("foodcore:")
+    assert "Traceback" not in err
+    assert not target.exists()
+
+
+def test_diary_restore_refuses_an_entry_missing_a_key(tmp_path, capsys):
+    entry = dict(_RESTORE_ENTRY)
+    del entry["notes"]
+    backup = tmp_path / "backup.json"
+    _write_backup(backup, [entry])
+    target = tmp_path / "restored.db"
+
+    code = main(["diary", "restore", str(backup), "--db", str(target)])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.startswith("foodcore:")
+    assert "Traceback" not in err
+    assert not target.exists()
+
+
+def test_diary_restore_without_db_refuses_instead_of_guessing_a_target(
+        tmp_path, capsys):
+    """The export format's table is not the built-in diary store, so restore
+    names its target: --db omitted is a plain refusal, never a default file."""
+    source_db = diary_db(tmp_path)
+    _seed_export_db(source_db)
+    backup = tmp_path / "diary-export.json"
+    export_diary(source_db, backup)
+
+    code = main(["diary", "restore", str(backup)])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.startswith("foodcore:")
+    assert "--db" in err
