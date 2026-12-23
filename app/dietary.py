@@ -141,13 +141,29 @@ class DietEvidence:
     provenance: Provenance | None = None
 
     def describe(self) -> str:
-        where = f"{self.ingredient!r}" if self.ingredient else "the recipe"
-        what = f" matched {self.matched_term!r}" if self.matched_term else ""
-        why = f" ({self.note})" if self.note else ""
-        return (
-            f"{where}{what} → {self.contributes.value} "
-            f"via {self.rule_id} [{self.rule_version}]{why}"
-        )
+        """One plain sentence a screen reader can read aloud cleanly.
+
+        The machine trail (rule_id, rule_version, match_kind, provenance)
+        stays in the data fields; this is the human half of the same
+        evidence. A ruleset note folds in plainly when there is one.
+        """
+        where = (f'the ingredient "{self.ingredient}"'
+                 if self.ingredient else "the recipe")
+        term = self.matched_term
+        if self.contributes is DietState.INCOMPATIBLE:
+            body = (f"{where} contains {term}, so the recipe is incompatible"
+                    if term else
+                    f"{where} conflicts with the diet, so the recipe is "
+                    "incompatible")
+        elif self.contributes is DietState.UNCERTAIN:
+            body = (f"{where} contains {term}, so the recipe is uncertain"
+                    if term else
+                    f"{where} may conflict, so the recipe is uncertain")
+        elif self.contributes is DietState.UNKNOWN:
+            body = f"{where} could not be screened"
+        else:  # NO_CONFLICT_IDENTIFIED — the coverage record
+            body = f"{where} shows no conflict identified"
+        return f"{body}. {self.note}" if self.note else body
 
 
 @dataclass(frozen=True)
@@ -196,10 +212,12 @@ class DietVerdict:
         return self.state in (DietState.UNCERTAIN, DietState.UNKNOWN)
 
     def explain(self) -> str:
-        head = f"{self.label}: {self.state}"
-        if self.advisory:
-            head += f" [informational: {self.advisory}]"
-        return "\n".join([head] + [f"  - {e.describe()}" for e in self.evidence])
+        """One plain sentence: the label and the state.
+
+        An advisory diet's wording travels in the ``advisory`` data field,
+        not in this prose; the evidence detail lives in ``evidence``.
+        """
+        return f"{self.label}: {self.state}"
 
     def __str__(self) -> str:  # pragma: no cover - human-facing only
         return f"{self.label}: {self.state}"
