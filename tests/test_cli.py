@@ -11,6 +11,7 @@ import sqlite3
 import pytest
 
 from foodcore import load_dataset, rule_version
+from foodcore.allergens import SensitivityProfile
 from foodcore.cli import main
 from foodcore.diary import db as diary_store
 from foodcore.sources.usda import UsdaImportError, load_fdc_csv
@@ -387,6 +388,31 @@ def test_diary_list_is_newest_first_and_groups_by_day(tmp_path, capsys):
     out = capsys.readouterr().out
     assert out.index("2026-11-25") < out.index("2026-11-24")
     assert out.index("Dinner") < out.index("Lunch")
+
+
+def test_diary_list_marks_a_flagged_entry_and_leaves_clean_ones_alone(tmp_path, capsys):
+    """A flagged entry carries its plain-language marker beside it -- the
+    allergen it was screened against and the ruleset version the flag was
+    produced under -- and an unflagged entry renders exactly as it does today."""
+    db = diary_db(tmp_path)
+    profile = SensitivityProfile(allergens=("milk",))
+    conn = sqlite3.connect(db)
+    try:
+        diary_store.init_db(conn)
+        diary_store.add_entry(
+            "2026-11-25T08:30:00", "Paneer tikka", db=conn, allergen_profile=profile
+        )
+        diary_store.add_entry("2026-11-25T09:00:00", "Chicken and rice", db=conn)
+    finally:
+        conn.close()
+
+    assert main(["diary", "list", "--db", db]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "  08:30  Paneer tikka — allergen warning: Milk (allergens/2026.10.1)"
+        in out
+    )
+    assert "  09:00  Chicken and rice\n" in out
 
 
 def test_diary_add_edit_delete_cycle_on_a_temp_db(tmp_path, capsys):

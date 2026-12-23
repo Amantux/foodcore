@@ -21,7 +21,9 @@ import pytest
 from foodcore import SourceRecord, build_dataset, load_dataset
 from foodcore.allergens import AvoidancePolicy, SensitivityProfile, screen
 from foodcore.convert import convert, convert_text
+from foodcore.diary import LogToast
 from foodcore.dietary import screen_diets
+from foodcore.outcome import flag_marker
 from foodcore.provenance import Unresolved
 
 #: A source-key token: letters/underscores, colon, digits (usda:171263).
@@ -133,3 +135,42 @@ def test_evidence_and_verdict_prose_is_plain(dataset):
         _assert_read_aloud_clean(verdict.explain())
         for ev in verdict.evidence:
             _assert_read_aloud_clean(ev.describe())
+
+
+def test_the_allergen_flag_prose_reads_aloud_cleanly():
+    """The diary's flag strings are human-facing strings too: the flag marker
+    (both kinds) and the flagged toast's announced outcome must pass the same
+    read-aloud guard the engine's prose passes -- no dict repr, no engine type
+    names, no machine artifacts."""
+    hit = flag_marker(
+        {
+            "kind": "hit",
+            "allergen": "Milk",
+            "sentence": 'the ingredient "Paneer tikka" contains paneer',
+            "ruleset_version": "allergens/2026.10.1",
+        }
+    )
+    unscreened = flag_marker(
+        {
+            "kind": "unscreened",
+            "allergen": "Milk",
+            "sentence": (
+                'the ingredient "Mystery glop" could not be screened. '
+                "unrecognised: glop, mystery"
+            ),
+            "ruleset_version": "allergens/2026.10.1",
+        }
+    )
+    _assert_read_aloud_clean(hit)
+    _assert_read_aloud_clean(unscreened)
+
+    announced = LogToast.after_log(
+        "Logged: Paneer tikka",
+        flag_sentence='the ingredient "Paneer tikka" contains paneer',
+    ).announcement
+    _assert_read_aloud_clean(announced)
+
+    for text in (hit, unscreened, announced):
+        assert "AllergenScreening" not in text
+        assert "SensitivityProfile" not in text
+        assert "{" not in text and "}" not in text

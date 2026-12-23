@@ -373,6 +373,28 @@ callers use.
 `app/diary/persistence.py` elsewhere — it is private. Future diary features
 (export tokens, receipts, re-log, favourites) import the store.**
 
+### Screening a logged food against a profile
+
+The household food log's `add_entry` (`app/diary/db.py`, the store the CLI's
+`diary add` writes to) takes one optional keyword-only argument:
+`allergen_profile` — a `SensitivityProfile` carrying the `allergens` and
+`custom_exclusions` this person avoids. Pass it when logging a food and the
+entry is screened against the engine after the row commits; the entry is
+validated and stored exactly as given either way, so a conflicting log still
+succeeds and is stored as written — the screening advises, it never gates.
+
+What the screening adds is one derived field, `allergen_flag`
+(`kind`, `allergen`, `sentence`, `ruleset_version`), carrying the engine's own
+sentence verbatim and the version it was produced under. **The profile itself
+is never stored** — the diary keeps the derived flag and nothing else, so a
+stored day never depends on a profile you no longer hold, and a past day keeps
+the wording and version it was logged with. A food the engine cannot screen is
+flagged `unscreened` in the engine's own could-not-be-screened wording,
+naming that food: never guessed, never silently clean.
+
+With no profile passed, nothing is screened: even a conflicting title reads
+back exactly as it always has, and the row shape is unchanged.
+
 ## Versioning
 
 - `foodcore.__version__` — the package version.

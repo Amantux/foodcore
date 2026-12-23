@@ -21,12 +21,21 @@ plain-language words the UI speaks: ``1 entry`` for a single one, ``N entries``
 for many, ``0 entries`` for the empty state. ``full-delete`` always speaks of the
 state it leaves behind — nothing remains — so its sentence never varies.
 
-``detail`` is reserved for a future, more specific consequence; it is accepted
-and ignored until the diary grows a second sentence of its own.
+``detail`` is the more specific consequence an action carries — the allergen
+flag sentence minted at log time, for example — and is appended verbatim after
+the outcome sentence when given. The sentence arrives from the write path
+exactly as the engine minted it; this module rewords nothing.
+
+The flag vocabulary lives here too: ``flag_marker`` renders the plain-language
+marker for an entry's stored ``allergen_flag``, reading the flag alone and
+never re-screening, so an entry keeps the wording and the ruleset version it
+was logged with even after the ruleset moves on.
 """
 from __future__ import annotations
 
-__all__ = ["describe_outcome"]
+from collections.abc import Mapping
+
+__all__ = ["describe_outcome", "flag_marker"]
 
 
 def _entries_word(remaining: int | None) -> str:
@@ -50,17 +59,45 @@ def describe_outcome(
     Pure and total: no I/O, no DOM, no HTML, no ARIA attributes, no logging, no
     default sentence for an unknown action. An unknown action raises
     ``ValueError`` rather than quietly inventing a consequence.
+
+    ``detail`` is appended verbatim after the outcome sentence when given: an
+    entry carrying an allergen flag appends the flag's own sentence to the
+    post-log outcome, and the UI rewords nothing.
     """
     if action == "log":
-        return f"Entry logged. {_entries_word(remaining)} today."
-    if action == "edit":
-        return f"Entry edited. {_entries_word(remaining)} today."
-    if action == "undo":
-        return f"Last entry undone. {_entries_word(remaining)} today."
-    if action == "re-log":
-        return f"Entry re-logged. {_entries_word(remaining)} today."
-    if action == "export":
-        return "Diary exported."
-    if action == "full-delete":
-        return "Diary deleted. 0 entries remain."
-    raise ValueError(f"unknown outcome action: {action!r}")
+        sentence = f"Entry logged. {_entries_word(remaining)} today."
+    elif action == "edit":
+        sentence = f"Entry edited. {_entries_word(remaining)} today."
+    elif action == "undo":
+        sentence = f"Last entry undone. {_entries_word(remaining)} today."
+    elif action == "re-log":
+        sentence = f"Entry re-logged. {_entries_word(remaining)} today."
+    elif action == "export":
+        sentence = "Diary exported."
+    elif action == "full-delete":
+        sentence = "Diary deleted. 0 entries remain."
+    else:
+        raise ValueError(f"unknown outcome action: {action!r}")
+    if detail:
+        return f"{sentence} {detail}"
+    return sentence
+
+
+def flag_marker(flag: Mapping[str, str]) -> str:
+    """Return the plain-language marker for an entry's stored ``allergen_flag``.
+
+    The marker names the allergen the entry was screened against and stamps
+    the ruleset version the flag was produced under, so an entry keeps the
+    wording and version it was logged with even after the ruleset moves on:
+    this function reads the stored flag and never re-screens, because a flag
+    minted under an older ruleset must not be re-judged by a newer one. The
+    unscreened kind speaks the engine's own could-not-be-screened wording;
+    the hit kind names the allergen. A mapping that is not a flag is a
+    programming error, not a display case, and raises like any other
+    malformed input.
+    """
+    allergen = flag["allergen"]
+    version = flag["ruleset_version"]
+    if flag["kind"] == "unscreened":
+        return f"allergen warning: could not be screened for {allergen} ({version})"
+    return f"allergen warning: {allergen} ({version})"

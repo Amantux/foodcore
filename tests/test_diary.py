@@ -19,6 +19,7 @@ order focus moves through — rather than restating module constants against
 themselves.
 """
 
+import dataclasses
 import logging
 import os
 import sqlite3
@@ -26,6 +27,13 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
+from foodcore.allergens import (
+    AllergenScreening,
+    SensitivityProfile,
+    screen,
+    screen_text,
+)
+from foodcore.cli import main
 from foodcore.diary import (
     DELETE_CONFIRM_VARIANT,
     DELETE_CANCEL_VARIANT,
@@ -34,6 +42,8 @@ from foodcore.diary import (
     DELETE_OUTCOME_LIVE_REGION_ID,
     DELETE_OUTCOME_LIVE_REGION_ROLE,
     LOG_AGAIN_LIMIT,
+    LOG_OUTCOME_LIVE_REGION_ID,
+    LOG_OUTCOME_LIVE_REGION_ROLE,
     PROVENANCE_IMPORTED,
     PROVENANCE_MANUAL,
     SAVE_LABEL,
@@ -62,11 +72,13 @@ from foodcore.diary import db
 from foodcore.provenance import VocabularyError
 from foodcore.store import (
     add_entry,
+    daily_total,
     get_entries,
     get_top_used,
     init_db,
     record_use,
 )
+from foodcore.summary import render_summary_card
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sample.csv")
 
@@ -228,6 +240,51 @@ def test_only_the_last_logged_entry_is_undoable():
     assert just_logged not in diary
     # An earlier entry, if any, is left exactly as it was written.
     assert diary[0].note == "mom cooked"
+
+
+def test_a_flagged_log_toast_carries_summary_undo_and_the_flag_sentence():
+    """The flagged log's toast is the logged summary plus one-tap undo plus the
+    flag sentence, and the announced outcome is the summary with the flag
+    sentence appended verbatim -- the engine's wording, reworded by nothing."""
+    undo = _Undo()
+    sentence = 'the ingredient "Paneer tikka" contains paneer'
+
+    toast = LogToast.after_log(
+        "Logged: Paneer tikka", undo=undo, now=_NOW, flag_sentence=sentence
+    )
+
+    assert toast.summary == "Logged: Paneer tikka"
+    assert toast.undo is undo
+    assert toast.flag_sentence == sentence
+    assert toast.announcement == f"Logged: Paneer tikka {sentence}"
+
+
+def test_an_unflagged_log_toast_renders_exactly_as_it_does_today():
+    toast = LogToast.after_log("Logged: 2 eggs + toast", undo=_Undo(), now=_NOW)
+
+    assert toast.flag_sentence is None
+    assert toast.announcement == toast.summary == "Logged: 2 eggs + toast"
+
+
+def test_the_flagged_outcome_is_announced_through_a_polite_status_live_region():
+    """The warning is part of the announced outcome, following the delete
+    flow's live-region precedent: a polite status region carries it, and the
+    announced text is plain language -- no dict repr, no engine type names, no
+    machine artifacts."""
+    sentence = 'the ingredient "Paneer tikka" contains paneer'
+    toast = LogToast.after_log(
+        "Logged: Paneer tikka", undo=_Undo(), now=_NOW, flag_sentence=sentence
+    )
+
+    assert LOG_OUTCOME_LIVE_REGION_ID.strip()
+    assert LOG_OUTCOME_LIVE_REGION_ROLE == "status"
+
+    announced = toast.announcement
+    assert announced == f"Logged: Paneer tikka {sentence}"
+    assert "AllergenScreening" not in announced
+    assert "SensitivityProfile" not in announced
+    assert "{" not in announced and "}" not in announced
+    assert "\n" not in announced
 
 
 # --- the inline edit sheet: draft, save, delete ---------------------------------
@@ -753,6 +810,301 @@ def test_import_csv_requires_the_exact_header(tmp_path, conn):
         db.import_csv(bad, db=conn)
 
 
+# --- allergen screening at log time — advisory, engine wording, never persisted --
+
+
+def test_a_dairy_conflict_at_log_time_carries_the_engine_hit_sentence(conn):
+    """The paneer-tikka-style hit with a dairy allergy: the flag carries the
+    engine's own hit sentence — verbatim, naming the food and the matched
+    term — plus the ruleset version it was produced under, and the entry is
+    stored as written.
+    """
+    profile = SensitivityProfile(allergens=("milk",))
+
+    entry_id = db.add_entry("2026-11-25", "Paneer tikka", db=conn, allergen_profile=profile)
+
+    row = db.get_entry(entry_id, db=conn)
+    assert row["title"] == "Paneer tikka"
+    assert row["allergen_flag"] == {
+        "kind": "hit",
+        "allergen": "Milk",
+        "sentence": 'the ingredient "Paneer tikka" contains paneer',
+        "ruleset_version": "allergens/2026.10.1",
+    }
+
+    # The sentence is the engine's, not the store's rewording of it.
+    screening = screen_text("Paneer tikka", profile)
+    flag = row["allergen_flag"]
+    assert flag["sentence"] == screening.verdict("milk").evidence[0].describe()
+    assert flag["ruleset_version"] == screening.ruleset_version
+
+    # The flag flows through the read seams unchanged and survives an edit.
+    assert db.list_entries(db=conn)[0]["allergen_flag"] == flag
+    updated = db.update_entry(entry_id, {"kcal": 350.0}, db=conn)
+    assert updated["allergen_flag"] == flag
+
+
+def test_a_food_the_engine_cannot_screen_is_flagged_unscreened_naming_it(conn):
+    """Never guessed, never silently clean: a food the engine cannot screen is
+    recorded as unscreened, in the engine's own could-not-be-screened wording,
+    naming that food.
+    """
+    profile = SensitivityProfile(allergens=("milk",))
+
+    entry_id = db.add_entry("2026-11-25", "Mystery glop", db=conn, allergen_profile=profile)
+
+    flag = db.get_entry(entry_id, db=conn)["allergen_flag"]
+    assert flag["kind"] == "unscreened"
+    assert flag["allergen"] == "Milk"
+    assert flag["sentence"] == (
+        'the ingredient "Mystery glop" could not be screened. '
+        "unrecognised: glop, mystery"
+    )
+    assert flag["ruleset_version"] == screen_text("Mystery glop", profile).ruleset_version
+
+
+def test_a_may_contain_warning_is_a_hit_carrying_the_engine_wording(conn):
+    """A precautionary "may contain" is the engine's own may-contain verdict
+    carried verbatim: the strongest signal the screening produced for the
+    declared profile is the one the entry carries.
+    """
+    profile = SensitivityProfile(allergens=("milk",))
+
+    entry_id = db.add_entry("2026-11-25", "Dark chocolate", db=conn, allergen_profile=profile)
+
+    flag = db.get_entry(entry_id, db=conn)["allergen_flag"]
+    assert flag["kind"] == "hit"
+    assert flag["allergen"] == "Milk"
+    assert flag["sentence"] == (
+        'the ingredient "Dark chocolate" may contain dark chocolate. '
+        "commonly made on milk-shared lines"
+    )
+
+
+def test_a_clean_fully_screened_entry_carries_no_flag_field_at_all(conn):
+    """Clean is the absence of the field — not null, not [] — so a day of
+    clean logs reads back exactly as it always has.
+    """
+    profile = SensitivityProfile(allergens=("milk",))
+
+    entry_id = db.add_entry("2026-11-25", "Chicken and rice", db=conn, allergen_profile=profile)
+
+    assert "allergen_flag" not in db.get_entry(entry_id, db=conn)
+    assert "allergen_flag" not in db.list_entries(db=conn)[0]
+
+
+def test_a_conflicting_log_still_commits_the_entry_as_written(conn):
+    """The flag is advisory: a conflicting log is stored as written and never
+    refused, failed, or rolled back — and validation is still validation: a
+    bad kind is refused by the CHECK constraints even with a profile in hand.
+    """
+    profile = SensitivityProfile(allergens=("milk",))
+
+    entry_id = db.add_entry("2026-11-25", "Paneer tikka", db=conn, allergen_profile=profile)
+
+    row = db.get_entry(entry_id, db=conn)
+    assert row is not None
+    assert row["title"] == "Paneer tikka"
+    assert row["kind"] == "food"
+    assert row["source"] == "manual"
+
+    # The store is still writable after a conflict.
+    later = db.add_entry("2026-11-25", "Water", db=conn, allergen_profile=profile)
+    assert db.get_entry(later, db=conn) is not None
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.add_entry(
+            "2026-11-25", "Paneer tikka", kind="bogus", db=conn, allergen_profile=profile
+        )
+
+
+def test_no_profile_means_no_screening_and_the_shape_is_unchanged(conn):
+    """With the profile omitted nothing is screened: even a conflicting title
+    reads back exactly as it always has — no flag field, no new keys.
+    """
+    entry_id = db.add_entry("2026-11-25", "Paneer tikka", db=conn)
+
+    assert db.get_entry(entry_id, db=conn) == {
+        "id": entry_id,
+        "when": "2026-11-25",
+        "kind": "food",
+        "title": "Paneer tikka",
+        "note": None,
+        "kcal": None,
+        "tags": None,
+        "source": "manual",
+    }
+
+
+def test_the_profile_itself_is_never_persisted(conn):
+    """The diary stores the derived flag and nothing else: no profile, no
+    allergen list, no ruleset object — the row carries the eight stored
+    fields plus the flag's four keys, and no more.
+    """
+    profile = SensitivityProfile(allergens=("milk",))
+
+    entry_id = db.add_entry("2026-11-25", "Paneer tikka", db=conn, allergen_profile=profile)
+
+    row = db.get_entry(entry_id, db=conn)
+    assert set(row) == {
+        "id",
+        "when",
+        "kind",
+        "title",
+        "note",
+        "kcal",
+        "tags",
+        "source",
+        "allergen_flag",
+    }
+    assert set(row["allergen_flag"]) == {"kind", "allergen", "sentence", "ruleset_version"}
+
+
+def test_screening_results_have_no_truth_value(conn):
+    """The diary wiring can never truth-test a screening: screen() and
+    screen_text() results raise TypeError through bool(), on purpose — and
+    decide() is only ever explicit, with no default policy to fall back on.
+    """
+    profile = SensitivityProfile(allergens=("milk",))
+
+    with pytest.raises(TypeError):
+        bool(screen_text("Paneer tikka", profile))
+    with pytest.raises(TypeError):
+        bool(screen(["Paneer tikka"], profile))
+
+    # No policy named, no decision — not even by omission: the policy argument
+    # has no default, so the only route to a boolean names the policy.
+    screening = screen_text("Paneer tikka", profile)
+    with pytest.raises(TypeError):
+        screening.decide()  # type: ignore[call-arg]
+
+
+def test_the_write_path_never_calls_decide(conn, monkeypatch):
+    """decide() is only ever explicit — and the write path never reaches for
+    it at all: the advisory flag is derived from the screening's own evidence
+    states, never from a policy decision the caller never asked for.
+    """
+    calls = []
+    real_decide = AllergenScreening.decide
+
+    def _spy(self, policy):
+        calls.append(policy)
+        return real_decide(self, policy)
+
+    monkeypatch.setattr(AllergenScreening, "decide", _spy)
+
+    profile = SensitivityProfile(allergens=("milk",))
+    entry_id = db.add_entry("2026-11-25", "Paneer tikka", db=conn, allergen_profile=profile)
+
+    assert calls == [], "the write path minted a policy decision nobody asked for"
+    # The flag is still minted — from the evidence states, not from a decision.
+    assert db.get_entry(entry_id, db=conn)["allergen_flag"]["kind"] == "hit"
+
+
+def test_a_store_written_before_the_flag_stays_readable_and_writable(tmp_path):
+    """CREATE TABLE IF NOT EXISTS does not evolve an existing table: init_db
+    adds the column once, pre-existing rows read back clean (no flag key),
+    and new logs can still be screened.
+    """
+    legacy = sqlite3.connect(str(tmp_path / "legacy.db"))
+    legacy.execute(
+        """CREATE TABLE entries (
+            id INTEGER PRIMARY KEY,
+            "when" TEXT NOT NULL,
+            kind TEXT CHECK (kind IN ('meal', 'food')),
+            title TEXT NOT NULL,
+            note TEXT,
+            kcal REAL,
+            tags TEXT,
+            source TEXT CHECK (source IN ('manual', 'imported')) NOT NULL DEFAULT 'manual'
+        )"""
+    )
+    legacy.execute(
+        'INSERT INTO entries ("when", kind, title, note, kcal, tags, source) '
+        "VALUES ('2026-11-24', 'food', 'Old soup', NULL, 120.0, NULL, 'manual')"
+    )
+    legacy.commit()
+
+    conn = db.init_db(legacy)
+    try:
+        old = db.get_entry(1, db=conn)
+        assert old["title"] == "Old soup"
+        assert "allergen_flag" not in old
+
+        entry_id = db.add_entry(
+            "2026-11-25",
+            "Paneer tikka",
+            db=conn,
+            allergen_profile=SensitivityProfile(allergens=("milk",)),
+        )
+        assert db.get_entry(entry_id, db=conn)["allergen_flag"]["kind"] == "hit"
+    finally:
+        conn.close()
+
+
+def test_logging_with_a_profile_announces_the_flag_sentence_in_the_toast(conn):
+    """End to end: the flag the write path stamped is the sentence the post-log
+    toast announces -- the host passes the stored flag's own sentence, the
+    engine's wording minted at log time, and the toast rewords nothing."""
+    profile = SensitivityProfile(allergens=("milk",))
+
+    entry_id = db.add_entry(
+        "2026-11-25", "Paneer tikka", db=conn, allergen_profile=profile
+    )
+    flag = db.get_entry(entry_id, db=conn)["allergen_flag"]
+
+    toast = LogToast.after_log(
+        "Logged: Paneer tikka", undo=_Undo(), now=_NOW, flag_sentence=flag["sentence"]
+    )
+
+    assert toast.flag_sentence == flag["sentence"]
+    assert toast.announcement == f"Logged: Paneer tikka {flag['sentence']}"
+    # The announced sentence is the engine's own, not a rewording of it.
+    assert flag["sentence"] == (
+        screen_text("Paneer tikka", profile).verdict("milk").evidence[0].describe()
+    )
+
+
+def test_an_old_day_keeps_its_ruleset_version_and_wording_after_the_ruleset_moves_on(
+    conn, tmp_path, monkeypatch, capsys
+):
+    """The marker renders from the stored flag alone -- nothing re-screens a
+    logged entry -- so when the ruleset moves on, re-rendering the day keeps
+    the old wording and the old version stamp, in the diary list and in the
+    daily card alike.
+    """
+    from foodcore.rules import allergen_ruleset
+
+    profile = SensitivityProfile(allergens=("milk",))
+    entry_id = db.add_entry(
+        "2026-11-25", "Paneer tikka", db=conn, allergen_profile=profile
+    )
+    flag = db.get_entry(entry_id, db=conn)["allergen_flag"]
+    assert flag["ruleset_version"] == "allergens/2026.10.1"
+
+    # The ruleset moves on: screening the same food now stamps a new version.
+    future = dataclasses.replace(allergen_ruleset(), version="allergens/2099.01.01")
+    monkeypatch.setattr(
+        "foodcore.allergens.allergen_ruleset", lambda version=None: future
+    )
+    assert (
+        screen_text("Paneer tikka", profile).ruleset_version == "allergens/2099.01.01"
+    )
+
+    # Re-render the day from the store: the list and the card keep the old
+    # wording and the old version, because they read the flag, not the engine.
+    assert main(["diary", "list", "--db", str(tmp_path / "diary.db")]) == 0
+    listed = capsys.readouterr().out
+    assert "allergen warning: Milk (allergens/2026.10.1)" in listed
+    assert "allergens/2099.01.01" not in listed
+
+    card = render_summary_card(daily_total("2026-11-25", []), entries=[
+        db.get_entry(entry_id, db=conn)
+    ])
+    assert "allergen warning: Milk (allergens/2026.10.1)" in card
+    assert "allergens/2099.01.01" not in card
+
+
 # --- the 'Log again' row: rendering, one-tap write, 'Logged' confirmation -------
 
 
@@ -1133,7 +1485,7 @@ def test_raw_sqlite_insert_of_manual_is_permitted_by_the_db_but_not_by_the_seam(
         upsert_entry(diary_db, {"body": "Bought oats", "provenance": PROVENANCE_MANUAL})
 
 
-def test_no_log_line_leaks_entry_body_or_raw_provenance(diary_db, caplog):
+def test_no_log_line_leaks_entry_body_or_raw_provenance(diary_db, conn, caplog):
     """No log/trace line may echo the entry body or a raw provenance string.
 
     The diary seam assigns provenance itself, so nothing it emits may carry the
@@ -1141,11 +1493,20 @@ def test_no_log_line_leaks_entry_body_or_raw_provenance(diary_db, caplog):
     (``'manual'`` / ``'imported'``). The seam does not log today; this asserts the
     absence of such lines through the import path -- a future log call that
     interpolated the payload body or a refused claim would trip it here.
+
+    The screening write path is covered too, with the profile passed AND
+    without: the flag sentence the engine mints quotes the entry's own title
+    verbatim, so a screened write that echoed the flag, the screening result,
+    or the provenance it was screened under would leak the body through it.
+    The capture is at root level, so no module's logger — the diary's, the
+    engine's, or anyone else's — can emit a line past it.
     """
     body = "Bought oats"
     raw_claim = "bogus"  # a provenance value outside the allowed enum
+    profile = SensitivityProfile(allergens=("milk",))
+    screened_body = "Paneer tikka"  # a title the engine quotes in its hit sentence
 
-    with caplog.at_level(logging.DEBUG, logger="foodcore.diary"):
+    with caplog.at_level(logging.DEBUG):
         # The happy import path …
         upsert_entry(diary_db, {"body": body, "provenance": PROVENANCE_IMPORTED})
         # … and the refused claims. A refusal is exactly the moment a log line
@@ -1154,6 +1515,18 @@ def test_no_log_line_leaks_entry_body_or_raw_provenance(diary_db, caplog):
             upsert_entry(diary_db, {"body": body, "provenance": PROVENANCE_MANUAL})
         with pytest.raises(ValueError):
             upsert_entry(diary_db, {"body": body, "provenance": raw_claim})
+        # The household food log's write path, with the profile passed …
+        screened_id = db.add_entry(
+            "2026-11-25", screened_body, db=conn, allergen_profile=profile
+        )
+        # … and without it.
+        db.add_entry("2026-11-25", body, db=conn)
 
+    # The screening really ran inside the capture window — the entry carries
+    # the engine's hit flag — so the leak assertions below are not vacuous.
+    assert db.get_entry(screened_id, db=conn)["allergen_flag"]["kind"] == "hit"
     assert body not in caplog.text, "diary log output echoed the entry body"
+    assert screened_body not in caplog.text, (
+        "screening log output echoed the entry body through the flag"
+    )
     assert raw_claim not in caplog.text, "diary log output echoed a raw provenance"

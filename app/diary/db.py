@@ -13,9 +13,17 @@ questions with different answers, and this layer answers the diary one.
 from __future__ import annotations
 
 import csv
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any, Mapping
+
+from ..allergens import (
+    AllergenScreening,
+    AllergenState,
+    SensitivityProfile,
+    screen_text,
+)
 
 __all__ = [
     "DEFAULT_DB_PATH",
@@ -46,11 +54,12 @@ CREATE TABLE IF NOT EXISTS entries (
     note TEXT,
     kcal REAL,
     tags TEXT,
-    source TEXT CHECK (source IN ('manual', 'imported')) NOT NULL DEFAULT 'manual'
+    source TEXT CHECK (source IN ('manual', 'imported')) NOT NULL DEFAULT 'manual',
+    allergen_flag TEXT
 )
 """
 
-_ROW_COLUMNS = ("id", "when", "kind", "title", "note", "kcal", "tags", "source")
+_ROW_COLUMNS = ("id", "when", "kind", "title", "note", "kcal", "tags", "source", "allergen_flag")
 _UPDATABLE = ("when", "kind", "title", "note", "kcal", "tags", "source")
 
 _INSERT_SQL = (
@@ -58,13 +67,14 @@ _INSERT_SQL = (
     "VALUES (?, ?, ?, ?, ?, ?, ?)"
 )
 _LIST_SQL = (
-    'SELECT id, "when", kind, title, note, kcal, tags, source '
+    'SELECT id, "when", kind, title, note, kcal, tags, source, allergen_flag '
     'FROM entries ORDER BY "when" DESC, id DESC'
 )
 _GET_SQL = (
-    'SELECT id, "when", kind, title, note, kcal, tags, source '
+    'SELECT id, "when", kind, title, note, kcal, tags, source, allergen_flag '
     "FROM entries WHERE id = ?"
 )
+_FLAG_SQL = "UPDATE entries SET allergen_flag = ? WHERE id = ?"
 _UPDATE_SQL = (
     'UPDATE entries SET "when" = ?, kind = ?, title = ?, note = ?, kcal = ?, '
     "tags = ?, source = ? WHERE id = ?"
@@ -98,8 +108,22 @@ def init_db(db: str | Path | sqlite3.Connection | None = None) -> sqlite3.Connec
     """Open the diary store, creating the file and the table on first use."""
     conn = _connect(db)
     conn.execute(CREATE_ENTRIES)
+    _ensure_allergen_flag(conn)
     conn.commit()
     return conn
+
+
+def _ensure_allergen_flag(conn: sqlite3.Connection) -> None:
+    """Add the ``allergen_flag`` column to a store written before it existed.
+
+    ``CREATE TABLE IF NOT EXISTS`` does not evolve an existing table, and a
+    diary file older than the flag must stay readable and writable: the column
+    is added once, existing rows keep ``NULL`` (no flag — the clean state),
+    and nothing else about the file is touched.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(entries)")}
+    if "allergen_flag" not in columns:
+        conn.execute("ALTER TABLE entries ADD COLUMN allergen_flag TEXT")
 
 
 def add_entry(
@@ -112,12 +136,31 @@ def add_entry(
     source: str = "manual",
     *,
     db: str | Path | sqlite3.Connection | None = None,
+    allergen_profile: SensitivityProfile | None = None,
 ) -> int:
-    """Insert one diary entry and return its new row id."""
+    """Insert one diary entry and return its new row id.
+
+    ``allergen_profile`` is advisory and never gates the write: the entry is
+    validated and stored exactly as given — the table's ``CHECK`` constraints
+    are the validation, and they still refuse what they always refused — and
+    only after the row is committed does the title reach
+    :mod:`foodcore.allergens`. This log holds no dataset reference to resolve a
+    food against, so the free text is screened with ``screen_text``; the one
+    derived field written back onto the row, ``allergen_flag``, carries the
+    engine's own sentence and the ruleset version it was produced under. The
+    profile itself is never persisted, and a conflicting log succeeds and is
+    stored as written.
+    """
     conn = _connect(db)
     cursor = conn.execute(_INSERT_SQL, (when, kind, title, note, kcal, tags, source))
     conn.commit()
-    return int(cursor.lastrowid)
+    entry_id = int(cursor.lastrowid)
+    if allergen_profile is not None:
+        flag = _allergen_flag(screen_text(title, allergen_profile))
+        if flag is not None:
+            conn.execute(_FLAG_SQL, (json.dumps(flag, sort_keys=True), entry_id))
+            conn.commit()
+    return entry_id
 
 
 def list_entries(
@@ -238,5 +281,50 @@ def day_totals(
 
 
 def _row(values: Any) -> dict[str, Any]:
-    """Map a stored row onto the public field names."""
-    return dict(zip(_ROW_COLUMNS, values))
+    """Map a stored row onto the public field names.
+
+    ``allergen_flag`` reads back exactly as it was written, and only when the
+    entry carries one: a clean, fully screened entry has no field at all — not
+    ``None``, not ``[]`` — so the absent key is the clean state.
+    """
+    row = dict(zip(_ROW_COLUMNS, values))
+    if row["allergen_flag"] is None:
+        del row["allergen_flag"]
+    else:
+        row["allergen_flag"] = json.loads(row["allergen_flag"])
+    return row
+
+
+#: The flag's closed vocabulary, in the engine's own precedence: the strongest
+#: signal the screening produced for the declared profile is the one the entry
+#: carries. A contains or may-contain verdict is a hit; a could-not-be-screened
+#: verdict is unscreened. "No known ingredient identified" on every screened
+#: allergen is clean and carries no field at all.
+_FLAG_KINDS: tuple[tuple[AllergenState, str], ...] = (
+    (AllergenState.CONTAINS, "hit"),
+    (AllergenState.MAY_CONTAIN, "hit"),
+    (AllergenState.UNKNOWN, "unscreened"),
+)
+
+
+def _allergen_flag(screening: AllergenScreening) -> dict[str, str] | None:
+    """The one derived field the entry carries, or ``None`` when it is clean.
+
+    The sentence is the engine's own evidence sentence for the winning
+    verdict — verbatim, never reworded here — and it names the food it came
+    from; the ruleset version is the one the screening was produced under, so
+    a past day keeps the wording it was logged with.
+    """
+    for state, kind in _FLAG_KINDS:
+        for verdict in screening.verdicts:
+            if verdict.state is not state:
+                continue
+            for evidence in verdict.evidence:
+                if evidence.contributes is state:
+                    return {
+                        "kind": kind,
+                        "allergen": verdict.label,
+                        "sentence": evidence.describe(),
+                        "ruleset_version": screening.ruleset_version,
+                    }
+    return None

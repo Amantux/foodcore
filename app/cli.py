@@ -24,6 +24,7 @@ import sys
 
 from .datasets import DatasetError, build_dataset, check_dataset, load_dataset
 from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .outcome import flag_marker
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -246,6 +247,9 @@ def _diary_list(args) -> int:
             line = f"  {clock}  {entry['title']}"
             if entry["kcal"] is not None:
                 line += f" ({_fmt_kcal(entry['kcal'])} kcal)"
+            flag = entry.get("allergen_flag")
+            if flag:
+                line += f" — {flag_marker(flag)}"
             print(line)
         print(f"  total: {_fmt_kcal(totals.get(day, 0.0))}")
     return 0

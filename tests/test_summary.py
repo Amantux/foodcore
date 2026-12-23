@@ -89,3 +89,65 @@ def test_the_card_renders_an_empty_day_as_unknowns():
             "fat: unknown",
         ]
     )
+
+
+def _flagged_row(title: str) -> dict:
+    """A household-log row carrying a stored allergen flag, as the store returns it."""
+    return {
+        "title": title,
+        "allergen_flag": {
+            "kind": "hit",
+            "allergen": "Milk",
+            "sentence": f'the ingredient "{title}" contains paneer',
+            "ruleset_version": "allergens/2026.10.1",
+        },
+    }
+
+
+def test_a_flagged_day_carries_the_warning_marker_and_the_ruleset_version():
+    day = "2026-12-03"
+    entries = [
+        _macro_entry(day, "breakfast", "usda:169098", calories=300.0, protein=18.0, carbs=30.0, fat=10.0),
+    ]
+    rows = [
+        _flagged_row("Paneer tikka"),
+        {"title": "Chicken and rice"},
+    ]
+
+    card = render_summary_card(daily_total(day, entries), entries=rows)
+
+    # The known-day shape is untouched; the flagged day only gains the warning.
+    assert card.startswith(
+        "\n".join(
+            [
+                "summary: 2026-12-03",
+                "entries: 1",
+                "unresolved: 0",
+                "",
+                "calories: 300 kcal",
+                "protein: 18 g",
+                "carbs: 30 g",
+                "fat: 10 g",
+                "",
+                "per meal:",
+                "  breakfast: calories 300 kcal; protein 18 g; carbs 30 g; fat 10 g",
+            ]
+        )
+    )
+    assert card.endswith(
+        "\n\nallergen warnings:\n"
+        "  Paneer tikka: allergen warning: Milk (allergens/2026.10.1)"
+    )
+
+
+def test_unflagged_entries_render_the_card_exactly_as_they_do_today():
+    day = "2026-12-03"
+    entries = [
+        _macro_entry(day, "breakfast", "usda:169098", calories=300.0, protein=18.0, carbs=30.0, fat=10.0),
+    ]
+    rows = [{"title": "Chicken and rice"}, {"title": "Oats"}]
+
+    with_rows = render_summary_card(daily_total(day, entries), entries=rows)
+    without = render_summary_card(daily_total(day, entries))
+
+    assert with_rows == without

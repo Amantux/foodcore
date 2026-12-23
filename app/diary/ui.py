@@ -6,6 +6,14 @@ summary and an Undo control. The toast is time-boxed: it auto-expires after
 exactly as it was written -- an Undo that arrives late, or is never used, keeps
 the entry in place.
 
+When the logged entry was screened against an allergen profile and the
+screening found something, the toast carries the flag's own sentence too, and
+the warning is part of the announced outcome: the toast's announcement -- the
+summary with the flag sentence appended verbatim -- goes into the post-log
+outcome's polite live region, exactly like the delete flow's outcome, so a
+screen reader hears the warning as part of the confirmation. The sentence
+arrives from the write path as the engine minted it; the UI rewords nothing.
+
 The toast owns the window and the undo control; the destructive step -- taking
 back the just-logged entry -- is delegated to a handler supplied by the component
 that owns the entries, bound to the recent-entry pointer the successful log
@@ -97,6 +105,8 @@ __all__ = [
     "SAVE_LABEL",
     "DELETE_LABEL",
     "LOG_AGAIN_LIMIT",
+    "LOG_OUTCOME_LIVE_REGION_ID",
+    "LOG_OUTCOME_LIVE_REGION_ROLE",
     "UndoHandler",
     "SaveHandler",
     "DeleteHandler",
@@ -259,15 +269,36 @@ def delete_handler_for(
     return _delete
 
 
+#: The aria-live region the post-log outcome is announced through, by stable id,
+#: and the politeness screen readers apply to it: polite (``role="status"``), so
+#: the outcome is announced as a status without interrupting the user mid-task.
+#: The toast's :attr:`LogToast.announcement` -- the logged summary, plus the
+#: allergen flag sentence verbatim when the entry was screened against a profile
+#: -- is written into this region after a successful log, following the delete
+#: flow's outcome precedent: the region carries the announcement and is never
+#: the focus target.
+LOG_OUTCOME_LIVE_REGION_ID = "log-outcome"
+
+#: The politeness of the post-log outcome live region: polite (``role="status"``).
+LOG_OUTCOME_LIVE_REGION_ROLE = "status"
+
+
 @dataclass(frozen=True)
 class LogToast:
-    """The transient toast shown after a successful log."""
+    """The transient toast shown after a successful log.
+
+    ``flag_sentence`` is the allergen flag sentence minted at log time when the
+    logged entry was screened against a profile and the screening found
+    something; it is appended to the announced outcome so the warning is heard,
+    not just shown, and it arrives exactly as the write path minted it.
+    """
 
     summary: str
     undo: UndoHandler | None
     expires_at: datetime
     entry: LogEntry | None = None
     undo_label: str = UNDO_LABEL
+    flag_sentence: str | None = None
 
     @classmethod
     def after_log(
@@ -279,13 +310,16 @@ class LogToast:
         window_seconds: int = TOAST_WINDOW_SECONDS,
         now: datetime | None = None,
         undo_label: str = UNDO_LABEL,
+        flag_sentence: str | None = None,
     ) -> "LogToast":
         """Mint the post-log toast for a successful log.
 
         ``summary`` is the logged line the user sees, e.g. ``"Logged: 2 eggs + toast"``.
         ``entry`` is the just-logged entry recorded as the toast's recent-entry
         pointer, and ``undo`` is the handler the rendered Undo control taps -- it
-        is what removes or restores that entry.
+        is what removes or restores that entry. ``flag_sentence`` is the allergen
+        flag sentence for a flagged log, appended verbatim to the announced
+        outcome; an unflagged log carries none and the toast is unchanged.
         """
         moment = now if now is not None else datetime.now()
         return cls(
@@ -294,7 +328,24 @@ class LogToast:
             expires_at=moment + timedelta(seconds=window_seconds),
             entry=entry,
             undo_label=undo_label,
+            flag_sentence=flag_sentence,
         )
+
+    @property
+    def announcement(self) -> str:
+        """The announced outcome: the logged summary, plus the allergen flag
+        sentence verbatim when the entry carried one.
+
+        This is the text the host writes into the post-log outcome live region
+        (``LOG_OUTCOME_LIVE_REGION_ID``), so a screen reader hears the warning
+        as part of the confirmation instead of it being a silent badge. The
+        sentence arrives exactly as the write path minted it -- the UI rewords
+        nothing -- and an unflagged log announces exactly the summary it always
+        did.
+        """
+        if self.flag_sentence:
+            return f"{self.summary} {self.flag_sentence}"
+        return self.summary
 
     def is_expired(self, now: datetime | None = None) -> bool:
         """Whether the toast's auto-expiry window has elapsed."""
