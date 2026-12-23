@@ -75,9 +75,12 @@ def test_ambiguous_name_is_unresolved(dataset):
     assert len(unresolved) == 1
     assert isinstance(unresolved[0], Unresolved)
     assert unresolved[0].reason == "ambiguous_food"
-    # The refusal names the candidates, so the host can re-ask.
-    assert "168877" in unresolved[0].detail
-    assert "168878" in unresolved[0].detail
+    # The refusal names the candidates, so the host can re-ask: the keys are
+    # data on the options — the exact value a re-ask carries — because idea
+    # 316 keeps machine identifiers out of the detail prose.
+    values = {opt.value for opt in unresolved[0].options}
+    assert "usda:168877" in values
+    assert "usda:168878" in values
 
 
 # Mutation-checked 2026-12-23: ledger row idea 324 — answer an unknown key

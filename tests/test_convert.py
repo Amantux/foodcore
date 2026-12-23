@@ -594,6 +594,73 @@ def test_ambiguous_food_carries_the_candidates_as_food_options(dataset):
 
 
 # =========================================================================
+# The one-tap path: food_key takes an ambiguous_food option's value back
+# =========================================================================
+
+def test_a_tapped_food_key_round_trips_and_splits_raw_from_cooked(dataset):
+    """The option VALUE fed straight back is an explicit human choice: the
+    keyed answer carries named-food provenance, and the matcher and the
+    household convention are both bypassed."""
+    cooked_key = rec(dataset, RICE_COOKED).key
+    raw_key = rec(dataset, RICE_RAW).key
+
+    cooked = convert_text("1 cup rice", "g", dataset=dataset, food_key=cooked_key)
+    raw = convert_text("1 cup rice", "g", dataset=dataset, food_key=raw_key)
+
+    assert isinstance(cooked, Resolved)
+    assert isinstance(raw, Resolved)
+    # The state split is decided by the KEY, not the sentence: bare '1 cup
+    # rice' takes the 185 g household default, so the cooked-key answer is
+    # not the convention's number...
+    approx(cooked.value, 158.0)
+    approx(raw.value, 185.0)
+    assert cooked.value != raw.value
+    assert cooked.value != 185.0
+    # ...it is named-food provenance stamped from the row the key selected:
+    # the method and confidence a direct portion answer carries, with none
+    # of the convention's stamps (method 'inferred', conf <= 0.6, 'household/'
+    # in the version).
+    assert cooked.provenance.method == "calculated"
+    assert cooked.provenance.confidence == CONF_PORTION_DIRECT
+    assert cooked.provenance.source_id.startswith(RICE_COOKED + "#")
+    assert raw.provenance.source_id.startswith(RICE_RAW + "#")
+    assert "household/" not in cooked.provenance.version
+
+
+def test_an_unknown_food_key_refuses_instead_of_falling_back(dataset):
+    """A key in no dataset is a refusal naming the key, never a silent
+    re-route to the text: the same sentence without the key resolves."""
+    got = convert_text("1 cup rice", "g", dataset=dataset,
+                       food_key="usda:does-not-exist")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "unknown_food"
+    assert "usda:does-not-exist" in got.detail
+    # No silent fallback: the bare text would have taken the 185 g default.
+    default = convert_text("1 cup rice", "g", dataset=dataset)
+    assert isinstance(default, Resolved)
+    approx(default.value, 185.0)
+
+
+def test_one_tap_finishes_an_ambiguous_food_refusal(dataset):
+    """End to end from a real refusal: the first option's value, fed straight
+    back, completes the conversion in one call — no prose parsing."""
+    got = convert_text("1 cup grain", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "ambiguous_food"
+    assert got.options, "the refusal must offer the candidates"
+
+    opt = got.options[0]
+    done = convert_text("1 cup grain", "g", dataset=dataset, food_key=opt.value)
+    assert isinstance(done, Resolved), f"expected a resolved answer: {done}"
+    assert done.unit == "g"
+    # The same number the dataset's own portion answer gives for that key.
+    expected = dataset.portion_grams(opt.value, "cup",
+                                     version=rule_version("convert"))
+    assert expected.resolved is True
+    approx(done.value, expected.value)
+
+
+# =========================================================================
 # Free-text parsing
 # =========================================================================
 

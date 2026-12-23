@@ -30,7 +30,7 @@ from foodcore.nutrition import (
     RecipeLine,
     evaluate_line,
 )
-from foodcore.provenance import Provenance, Resolved, Unresolved
+from foodcore.provenance import Provenance, Resolved, ReaskOption, Unresolved
 from foodcore.store import DAILY_NUTRIENTS
 
 __all__ = ["LoggedFood", "resolve_logged_food"]
@@ -149,6 +149,12 @@ def _identify(
                 f"{len(match.candidates)} foods match {query!r} and none wins "
                 f"outright ({match.describe()}) — say which one, or log its food_key"
             ),
+            # The candidates are named as DATA, the way convert() names them:
+            # a host re-asks with an option's value — the food key — and never
+            # parses the sentence. The keys stay out of the detail prose, which
+            # must read aloud cleanly (idea 316).
+            options=tuple(ReaskOption("food", rec.description, rec.key)
+                          for rec, _ in match.candidates),
         )
     return None, Unresolved(
         reason="no_food_match",
