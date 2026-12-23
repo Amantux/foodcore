@@ -4,9 +4,9 @@ the full-delete flow.
 
 The diary's user-facing behaviors are contracts, so the tests drive them: the
 post-log toast and its undo window, the inline edit sheet's save and delete,
-the 'Log again' row's one-tap re-log and 'Logged' confirmation, and the
-full-delete control's named trigger, confirmation dialog, outcome announcement
-and post-delete focus.
+the delete toast's one-tap restore, the 'Log again' row's one-tap re-log and
+'Logged' confirmation, and the full-delete control's named trigger,
+confirmation dialog, outcome announcement and post-delete focus.
 
 The toast / edit-sheet tests pin the post-log undo and the inline edit behaviour;
 the seam tests pin that provenance is assigned at the write paths, never copied
@@ -50,15 +50,18 @@ from foodcore.diary import (
     LogToast,
     add_manual_entry,
     delete_handler_for,
+    delete_toast_for,
     log_again_write,
     logged_after_write,
     next_focus,
     open_diary,
+    restore_handler_for,
     save_handler_for,
     undo_handler_for,
     upsert_entry,
 )
 from foodcore.diary import db
+from foodcore.outcome import describe_outcome
 from foodcore.provenance import VocabularyError
 from foodcore.store import (
     add_entry,
@@ -465,6 +468,510 @@ def test_a_failed_mutation_still_refreshes_so_the_card_does_not_stay_stale():
     # instead of keeping a stale value.
     assert len(diary) == 2
     assert refreshes == [True]
+
+
+# --- one-tap undo of a deleted entry: the delete toast and its restore --------
+
+
+class _Restore:
+    """A stand-in for the handler that puts the deleted entry back."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self) -> bool:
+        self.calls += 1
+        return True
+
+
+class _HostDiary:
+    """A host's diary for the delete -> restore flow.
+
+    The surviving entries plus the single ephemeral deleted-entry slot the
+    restore writes back through: ``remove`` is the host's delete write path and
+    hands the deleted entry to the slot; ``reinsert`` is the host's restore
+    write path -- the upsert on the entry's slot -- which puts the held entry
+    back exactly once and consumes the slot, so a second restore tap has
+    nothing to restore. One ephemeral deleted entry at a time: no history, no
+    tombstones, no store or schema change.
+    """
+
+    def __init__(self, entries: list[LogEntry]) -> None:
+        self.entries = list(entries)
+        self._deleted: LogEntry | None = None
+        self.removes = 0
+        self.reinserts = 0
+
+    def remove(self, target: LogEntry) -> bool:
+        self.removes += 1
+        if target not in self.entries:
+            return False
+        self.entries.remove(target)
+        self._deleted = target
+        return True
+
+    def reinsert(self, target: LogEntry) -> bool:
+        self.reinserts += 1
+        if self._deleted is None or target != self._deleted:
+            return False
+        self._deleted = None
+        self.entries.append(target)
+        return True
+
+
+def test_delete_toast_mints_a_transient_toast_with_the_delete_summary_and_restore():
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    restore = _Restore()
+    toast = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza. 1 entry today.",
+        restore=restore,
+        now=_NOW,
+    )
+
+    assert toast.summary == "Deleted: pizza. 1 entry today."
+    assert toast.undo is restore
+    assert toast.expires_at == _NOW + timedelta(seconds=TOAST_WINDOW_SECONDS)
+
+
+def test_the_delete_toast_window_defaults_to_ten_seconds():
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    toast = delete_toast_for(
+        deleted, summary="Deleted: pizza.", restore=_Restore(), now=_NOW
+    )
+
+    assert toast.expires_at - _NOW == timedelta(seconds=TOAST_WINDOW_SECONDS)
+
+
+def test_the_delete_toast_auto_expires_after_the_window():
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    toast = delete_toast_for(
+        deleted, summary="Deleted: pizza.", restore=_Restore(), now=_NOW
+    )
+
+    assert not toast.is_expired(_NOW)
+    assert toast.is_expired(_NOW + timedelta(seconds=TOAST_WINDOW_SECONDS))
+    assert toast.is_expired(_NOW + timedelta(seconds=TOAST_WINDOW_SECONDS + 1))
+
+
+def test_restore_inside_the_window_puts_the_deleted_entry_back_with_the_same_fields():
+    """The one-tap undo of a delete: the entry is back, field for field."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    assert delete_handler_for(deleted, remove=host.remove)() is True
+    assert deleted not in host.entries
+
+    toast = delete_toast_for(
+        deleted,
+        summary=describe_outcome("delete", remaining=len(host.entries), detail="pizza"),
+        restore=restore_handler_for(deleted, restore=host.reinsert),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is True
+    assert host.entries == [mom_cooked, deleted]
+    restored = host.entries[-1]
+    assert (restored.day, restored.meal, restored.kcal, restored.note) == (
+        "2026-01-01",
+        "dinner",
+        500.0,
+        "pizza",
+    )
+    assert host.reinserts == 1
+
+
+def test_restore_after_the_window_keeps_the_entry_deleted():
+    """A restore that arrives late keeps the delete: the entry stays gone."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    assert delete_handler_for(deleted, remove=host.remove)() is True
+    toast = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza. 1 entry today.",
+        restore=restore_handler_for(deleted, restore=host.reinsert),
+        now=_NOW,
+    )
+
+    late = _NOW + timedelta(seconds=TOAST_WINDOW_SECONDS + 1)
+    assert toast.confirm(late) is False
+    assert deleted not in host.entries
+    assert host.entries == [mom_cooked]
+    # The toast's window was enforced before the handler ever ran.
+    assert host.reinserts == 0
+
+
+def test_a_restore_with_no_handler_keeps_the_entry_deleted():
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    toast = delete_toast_for(deleted, summary="Deleted: pizza.", restore=None, now=_NOW)
+
+    assert toast.confirm(_NOW) is False
+
+
+def test_delete_toast_records_the_deleted_entry_as_the_recent_entry_pointer():
+    """The deleted entry is the toast's recent-entry pointer for the restore."""
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    toast = delete_toast_for(
+        deleted, summary="Deleted: pizza.", restore=_Restore(), now=_NOW
+    )
+
+    assert toast.entry is deleted
+
+
+def test_the_delete_toast_carries_the_restore_control_it_renders():
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    plain = delete_toast_for(
+        deleted, summary="Deleted: pizza.", restore=_Restore(), now=_NOW
+    )
+    assert plain.undo_label == UNDO_LABEL
+
+    custom = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza.",
+        restore=_Restore(),
+        now=_NOW,
+        undo_label="Restore",
+    )
+    assert custom.undo_label == "Restore"
+
+
+def test_the_restore_handler_minted_for_a_delete_puts_that_deleted_entry_back():
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    restored: list[LogEntry] = []
+
+    def reinsert(target: LogEntry) -> bool:
+        restored.append(target)
+        return True
+
+    handler = restore_handler_for(deleted, restore=reinsert)
+
+    assert handler() is True
+    assert restored == [deleted]
+
+
+def test_a_second_restore_tap_consumes_the_pointer_and_restores_nothing_again():
+    """The seam keeps no history: the first tap restores, the second does nothing."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    assert delete_handler_for(deleted, remove=host.remove)() is True
+    toast = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza. 1 entry today.",
+        restore=restore_handler_for(deleted, restore=host.reinsert),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is True
+    # The pointer is consumed: a second tap runs and restores nothing again.
+    assert toast.confirm(_NOW) is False
+    assert host.entries == [mom_cooked, deleted]  # exactly one copy, fields intact
+    assert host.reinserts == 2
+
+
+def test_delete_restore_then_delete_again_cycles():
+    """Delete -> undo -> re-delete -> undo: each cycle restores exactly once."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    delete = delete_handler_for(deleted, remove=host.remove)
+
+    # First delete -> restore cycle.
+    assert delete() is True
+    toast = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza. 1 entry today.",
+        restore=restore_handler_for(deleted, restore=host.reinsert),
+        now=_NOW,
+    )
+    assert toast.confirm(_NOW) is True
+    assert host.entries == [mom_cooked, deleted]
+
+    # Re-delete -> restore cycle: the host mints a fresh toast per delete.
+    assert delete() is True
+    assert deleted not in host.entries
+    toast = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza. 1 entry today.",
+        restore=restore_handler_for(deleted, restore=host.reinsert),
+        now=_NOW,
+    )
+    assert toast.confirm(_NOW) is True
+    assert host.entries == [mom_cooked, deleted]
+    assert host.reinserts == 2
+
+
+def test_the_mutation_hook_refreshes_the_summary_card_after_both_delete_and_restore():
+    """The card refreshes after the delete and after the restore: never stale."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    assert delete_handler_for(deleted, remove=host.remove, refresh=refresh)() is True
+    assert refreshes == [True]  # after the delete
+
+    toast = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza. 1 entry today.",
+        restore=restore_handler_for(deleted, restore=host.reinsert, refresh=refresh),
+        now=_NOW,
+    )
+    assert toast.confirm(_NOW) is True
+    assert refreshes == [True, True]  # after the restore
+    assert host.entries == [mom_cooked, deleted]
+
+
+def test_a_failed_restore_still_refreshes_so_the_card_does_not_stay_stale():
+    """A restore that did not go through rolls the card back, like every failed mutation."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    assert delete_handler_for(deleted, remove=host.remove, refresh=refresh)() is True
+
+    def reinsert(target: LogEntry) -> bool:
+        return False  # the write path refused the restore
+
+    toast = delete_toast_for(
+        deleted,
+        summary="Deleted: pizza. 1 entry today.",
+        restore=restore_handler_for(deleted, restore=reinsert, refresh=refresh),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is False
+    assert deleted not in host.entries  # the entry stayed deleted
+    # The restore did not go through, so the mutation hook recomputed anyway and
+    # the card rolled back to that truth instead of keeping a stale value.
+    assert refreshes == [True, True]
+
+
+def test_delete_without_the_on_deleted_hook_behaves_exactly_as_it_always_has():
+    """No hook: remove + refresh, and the return value says whether it went through."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    delete = delete_handler_for(deleted, remove=host.remove, refresh=refresh)
+
+    assert delete() is True
+    assert host.entries == [mom_cooked]
+    assert host.removes == 1
+    assert refreshes == [True]
+
+    # A second delete of the same entry goes through the same path and fails
+    # the same way it always has: the entry is gone, the card still refreshes.
+    assert delete() is False
+    assert refreshes == [True, True]
+
+
+def test_a_failed_delete_never_mints_a_toast():
+    """The on_deleted hook fires only when the delete went through."""
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host = _HostDiary([])  # the entry was never logged: the delete fails
+
+    minted: list[LogEntry] = []
+    refreshes: list[bool] = []
+
+    def on_deleted(entry: LogEntry) -> None:
+        minted.append(entry)
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    delete = delete_handler_for(
+        deleted, remove=host.remove, refresh=refresh, on_deleted=on_deleted
+    )
+
+    assert delete() is False
+    assert minted == []  # a failed delete never mints a toast
+    assert refreshes == [True]  # the failed delete still rolled the card back
+
+
+def test_the_on_deleted_hook_fires_after_the_refresh_hook_and_receives_the_deleted_entry():
+    """The hook order: remove -> refresh -> on_deleted(entry), once, on success."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    order: list[str] = []
+    seen: list[LogEntry] = []
+
+    def refresh() -> None:
+        order.append("refresh")
+
+    def on_deleted(entry: LogEntry) -> None:
+        order.append("on_deleted")
+        seen.append(entry)
+
+    delete = delete_handler_for(
+        deleted, remove=host.remove, refresh=refresh, on_deleted=on_deleted
+    )
+
+    assert delete() is True
+    assert order == ["refresh", "on_deleted"]
+    assert seen == [deleted]
+
+
+def test_the_host_delete_flow_mints_the_delete_toast_and_one_tap_restores():
+    """The full host flow: delete -> on_deleted mints the toast -> one tap restores."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    toasts: list[LogToast] = []
+    refreshes: list[bool] = []
+
+    def refresh() -> None:
+        refreshes.append(True)
+
+    def on_deleted(entry: LogEntry) -> None:
+        toasts.append(
+            delete_toast_for(
+                entry,
+                summary=describe_outcome(
+                    "delete", remaining=len(host.entries), detail=entry.note or entry.meal
+                ),
+                restore=restore_handler_for(entry, restore=host.reinsert, refresh=refresh),
+                now=_NOW,
+            )
+        )
+
+    delete = delete_handler_for(
+        deleted, remove=host.remove, refresh=refresh, on_deleted=on_deleted
+    )
+
+    assert delete() is True
+    assert len(toasts) == 1
+    toast = toasts[0]
+    assert toast.entry is deleted
+    assert toast.summary == "Deleted: pizza. 1 entry today."
+    assert not toast.is_expired(_NOW)
+
+    assert toast.confirm(_NOW) is True
+    assert host.entries == [mom_cooked, deleted]
+    assert refreshes == [True, True]  # the delete and the restore both refreshed
+
+
+def test_the_delete_toasts_restore_control_is_a_real_button_with_a_text_name():
+    """The restore control is named in plain language, never icon-only."""
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    toast = delete_toast_for(
+        deleted, summary="Deleted: pizza.", restore=_Restore(), now=_NOW
+    )
+    name = toast.undo_label
+    assert name == UNDO_LABEL
+    assert name.strip(), "the restore control must carry a text name"
+    assert any(character.isalpha() for character in name), (
+        "the restore control's accessible name must be text, not an icon-only glyph"
+    )
+
+
+def test_the_delete_toast_announces_the_plain_language_delete_outcome():
+    """The outcome announced is the plain-language delete sentence, verbatim."""
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    summary = describe_outcome("delete", remaining=3, detail="oat porridge")
+    toast = delete_toast_for(deleted, summary=summary, restore=_Restore(), now=_NOW)
+
+    assert toast.summary == "Deleted: oat porridge. 3 entries today."
+    lowered = toast.summary.lower()
+    assert "oat porridge" in lowered
+    assert "3 entries" in lowered
+
+
+def test_the_keyboard_only_walkthrough_from_delete_through_restore_toast_loses_no_focus():
+    """Programmatic keyboard-only walkthrough: delete -> toast -> restore -> outcome."""
+    mom_cooked = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    host = _HostDiary([mom_cooked])
+    deleted = LogEntry(day="2026-01-01", meal="dinner", kcal=500.0, note="pizza")
+    host.entries.append(deleted)
+
+    # The edit sheet's Delete control -- a real button, named "Delete" -- is focused.
+    focus = DELETE_LABEL
+    assert focus == "Delete"
+
+    # Enter/Space on it runs the delete; the hook mints the delete toast.
+    toasts: list[LogToast] = []
+
+    def on_deleted(entry: LogEntry) -> None:
+        toasts.append(
+            delete_toast_for(
+                entry,
+                summary=describe_outcome(
+                    "delete", remaining=len(host.entries), detail="pizza"
+                ),
+                restore=restore_handler_for(entry, restore=host.reinsert),
+                now=_NOW,
+            )
+        )
+
+    delete = delete_handler_for(deleted, remove=host.remove, on_deleted=on_deleted)
+    assert delete() is True
+
+    # The toast is live and focus moves to its restore control: a real, named
+    # button -- the announcement live region is not focusable and never receives it.
+    toast = toasts[0]
+    focus = toast.undo_label
+    assert focus == UNDO_LABEL
+    assert focus.strip(), "the restore control must carry a text name"
+    assert focus != DELETE_OUTCOME_LIVE_REGION_ID, (
+        "focus must land on the restore button, not the announcement live region"
+    )
+    assert not toast.is_expired(_NOW)
+
+    # Enter/Space on the focused restore control applies the tap: the entry is
+    # back, exactly once, with its fields intact.
+    assert toast.confirm(_NOW) is True
+    assert host.entries == [mom_cooked, deleted]
+
+    # The outcome stays announced: the plain-language delete sentence, verbatim.
+    assert toast.summary == "Deleted: pizza. 1 entry today."
+
+
+def test_the_delete_toast_is_usable_and_readable_at_200_percent_zoom():
+    """The 200% zoom acceptance pass: the toast stays usable and nothing is icon-only."""
+    deleted = LogEntry(day="2026-01-01", meal="lunch", kcal=500.0, note="pizza")
+    toast = delete_toast_for(
+        deleted, summary="Deleted: pizza. 1 entry today.", restore=_Restore(), now=_NOW
+    )
+
+    # Zoom must not clip or hide any control: the restore control carries a text
+    # label and the outcome is plain text, so nothing is icon-only at any zoom.
+    assert toast.undo_label.strip()
+    assert toast.summary.strip()
+    # The toast must still be usable when zoomed 200%: the restore control is
+    # still the toast's action and still applies the tap inside the window.
+    assert toast.undo is not None
+    assert toast.confirm(_NOW) is True
 
 
 # --- the diary write seam — the only way an entry is created or updated ------

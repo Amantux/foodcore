@@ -92,9 +92,11 @@ from .ui import (
     LogEntry,
     LogToast,
     delete_handler_for,
+    delete_toast_for,
     log_again_write,
     logged_after_write,
     next_focus,
+    restore_handler_for,
     save_handler_for,
     undo_handler_for,
 )
@@ -157,9 +159,11 @@ __all__ = [
     "LogEntry",
     "LogToast",
     "delete_handler_for",
+    "delete_toast_for",
     "log_again_write",
     "logged_after_write",
     "next_focus",
+    "restore_handler_for",
     "save_handler_for",
     "undo_handler_for",
 ]

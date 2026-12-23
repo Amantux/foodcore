@@ -13,6 +13,7 @@ The shape is always the same: the consequence, then the state that follows it.
 * ``edit``        -> ``"Entry edited. 1 entry today."``
 * ``undo``        -> ``"Last entry undone. 4 entries today."``
 * ``re-log``      -> ``"Entry re-logged. 2 entries today."``
+* ``delete``      -> ``"Deleted: 2 eggs + toast. 1 entry today."``
 * ``export``      -> ``"Diary exported."``
 * ``full-delete`` -> ``"Diary deleted. 0 entries remain."``
 
@@ -21,8 +22,8 @@ plain-language words the UI speaks: ``1 entry`` for a single one, ``N entries``
 for many, ``0 entries`` for the empty state. ``full-delete`` always speaks of the
 state it leaves behind — nothing remains — so its sentence never varies.
 
-``detail`` is reserved for a future, more specific consequence; it is accepted
-and ignored until the diary grows a second sentence of its own.
+``detail`` names what a ``delete`` removed (for example ``"2 eggs + toast"``);
+for every other action it is accepted and ignored.
 """
 from __future__ import annotations
 
@@ -59,6 +60,8 @@ def describe_outcome(
         return f"Last entry undone. {_entries_word(remaining)} today."
     if action == "re-log":
         return f"Entry re-logged. {_entries_word(remaining)} today."
+    if action == "delete":
+        return f"Deleted: {detail}. {_entries_word(remaining)} today."
     if action == "export":
         return "Diary exported."
     if action == "full-delete":

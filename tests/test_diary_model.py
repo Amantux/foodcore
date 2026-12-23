@@ -10,6 +10,9 @@ import random
 
 from tests.diary_model import (
     Operation,
+    ReferenceModel,
+    DiarySeamHarness,
+    _WINDOW_ENDS,
     compare,
     generate_sequence,
     run_on_real,
@@ -46,12 +49,15 @@ def test_the_reference_model_matches_the_store_on_a_log_edit_undo_relog_sequence
             kcal=550.0,
             note="pizza, extra cheese",
         ),
-        Operation(op="delete"),  # the sheet's Delete on the most recent entry
-        Operation(op="undo"),  # nothing to undo: that tap's toast is gone
+        Operation(op="delete"),  # the Delete control on the most recent entry
+        Operation(op="undo"),  # inside the window: the delete toast puts it back
     ]
     real = _assert_agrees(ops)
-    assert real.results == (True, True, True, True, True, True, False)
-    assert real.entries == (("2026-01-01", "lunch", 300.0, "mom cooked"),)
+    assert real.results == (True, True, True, True, True, True, True)
+    assert real.entries == (
+        ("2026-01-01", "lunch", 300.0, "mom cooked"),
+        ("2026-01-01", "dinner", 550.0, "pizza, extra cheese"),
+    )
     assert real.receipt.endswith("#idle")
 
 
@@ -69,18 +75,59 @@ def test_the_reference_model_matches_the_store_on_degenerate_first_operations():
     assert real.receipt == "#idle"
 
 
-def test_the_reference_model_matches_the_store_when_undo_points_at_a_deleted_entry():
+def test_the_reference_model_matches_the_store_when_undo_restores_a_deleted_entry():
     ops = [
         Operation(op="log", day="2026-01-02", meal="breakfast", kcal=250.0, note="salad"),
         Operation(op="log", day="2026-01-02", meal="lunch", kcal=600.0, note=None),
         Operation(op="delete"),  # removes the lunch entry the pointer names
-        Operation(op="undo"),  # the pointed entry is gone: False, nothing changes
+        Operation(op="undo"),  # inside the window: the delete toast puts it back
         Operation(op="log", day="2026-01-03", meal="dinner", kcal=700.0, note="pizza"),
         Operation(op="undo"),  # the fresh pointer works again
     ]
     real = _assert_agrees(ops)
-    assert real.results == (True, True, True, False, True, True)
-    assert real.entries == (("2026-01-02", "breakfast", 250.0, "salad"),)
+    assert real.results == (True, True, True, True, True, True)
+    assert real.entries == (
+        ("2026-01-02", "breakfast", 250.0, "salad"),
+        ("2026-01-02", "lunch", 600.0, None),
+    )
+
+
+# Mutation-checked 2026-12-23: idea 393 windowed delete->undo.
+def test_delete_then_undo_restores_the_entry_inside_the_window():
+    """Ledger guard: a delete inside the window is undoable. The delete toast
+    re-inserts the one entry it holds (field for field, in log order), and the
+    tap is spent -- a second undo is a no-op on both sides."""
+    ops = [
+        Operation(op="log", day="2026-01-04", meal="breakfast", kcal=250.0, note="salad"),
+        Operation(op="log", day="2026-01-04", meal="lunch", kcal=600.0, note="pizza"),
+        Operation(op="delete"),
+        Operation(op="undo"),
+        Operation(op="undo"),  # consumed: nothing left to restore
+    ]
+    real = run_on_real(ops)
+    assert compare(real, run_on_reference(ops)) is None
+    assert real.results == (True, True, True, True, False)
+    assert real.entries == (
+        ("2026-01-04", "breakfast", 250.0, "salad"),
+        ("2026-01-04", "lunch", 600.0, "pizza"),
+    )
+
+
+# Mutation-checked 2026-12-23: idea 393 windowed delete->undo.
+def test_delete_then_a_late_undo_is_a_noop_and_the_entry_stays_deleted():
+    """Ledger guard: an undo that lands after the window shuts is a no-op. The
+    entry stays deleted, the tap is spent, and the seam keeps no history beyond
+    the one ephemeral entry."""
+    late = _WINDOW_ENDS  # the instant the real toast's window shuts
+    for store in (DiarySeamHarness(), ReferenceModel()):
+        which = type(store).__name__
+        assert store.log("2026-01-05", "lunch", 300.0, "pizza") is True
+        assert store.delete() is True
+        assert store.undoable() is True, f"{which}: the delete toast is live"
+        assert store.undo(now=late) is False, f"{which}: a late tap must no-op"
+        assert not store.entries(), f"{which}: the entry must stay deleted"
+        assert store.undoable() is False, f"{which}: the late tap spent the pointer"
+        assert store.undo() is False, f"{which}: a second tap is still nothing"
 
 
 def test_generated_sequences_agree_with_the_real_seam_across_seeds():

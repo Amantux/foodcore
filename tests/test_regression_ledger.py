@@ -191,6 +191,32 @@ LEDGER = [
             "test_no_detail_contains_a_machine_artifact"
         ),
     ),
+    Regression(
+        pr="#41",
+        idea="idea 393",
+        invariant=(
+            "a delete inside the toast window is undoable: the delete toast "
+            "re-inserts the one entry it holds (field for field, in log "
+            "order), and the tap is spent -- a second undo is a no-op"
+        ),
+        guard=(
+            "tests/test_diary_model.py::"
+            "test_delete_then_undo_restores_the_entry_inside_the_window"
+        ),
+    ),
+    Regression(
+        pr="#42",
+        idea="idea 393",
+        invariant=(
+            "an undo that lands after the toast window shuts is a no-op: the "
+            "entry stays deleted and the tap is spent, so the seam keeps no "
+            "history beyond the one ephemeral entry"
+        ),
+        guard=(
+            "tests/test_diary_model.py::"
+            "test_delete_then_a_late_undo_is_a_noop_and_the_entry_stays_deleted"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

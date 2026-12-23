@@ -23,8 +23,9 @@ stack. It is the diary's transient toast + inline edit sheet:
   (``save_handler_for(save=...)``) and ``delete_entry()`` takes the entry back
   through ``delete_handler_for(entry, remove=...)``. Both return False when the
   respective control was never minted.
-- Only the LAST logged entry is ever undoable: each successful log mints a
-  fresh pointer and no history is kept.
+- Only the LAST write is ever undoable: each successful log mints a fresh
+  pointer, and a delete mints a delete toast whose undo re-inserts the one
+  entry the ephemeral slot holds -- no history is kept beyond that entry.
 
 The seam itself reports booleans per operation -- it has no receipt or digest.
 The storage the seam's own tests drive is a plain ``list[LogEntry]`` with
@@ -37,39 +38,46 @@ booleans the seam returned.
 ## Degenerate-op semantics both sides mirror
 
 - ``undo`` with nothing to undo (no live toast/pointer) -> False, no change.
-- ``undo`` whose pointed entry was already deleted -> False, no change, and the
-  tap consumes the pointer either way (the seam keeps no history).
+- ``undo`` within the window after a delete re-inserts the entry the delete
+  toast holds; the tap consumes the pointer, so a second ``undo`` is False.
+- ``undo`` whose toast window has elapsed -> False, the entries are untouched,
+  and the tap consumes the pointer (the entry stays deleted; no history kept).
 - ``edit`` of a deleted entry: the sheet's target is the most recent SURVIVING
   entry; with an empty diary there is nothing to tap -> False, no change.
 - ``re-log`` after undo is a plain fresh log at the storage layer: a new entry,
   a new pointer, a new toast. ``re-log`` on an empty diary also succeeds --
   "again" is a UI affordance, not a storage precondition.
-- ``delete`` (the sheet's Delete on the most recent entry) with an empty diary
+- ``delete`` (the Delete control on the most recent entry) with an empty diary
   -> False, no change.
 
-The clock is frozen (``EPOCH``, inside the toast window), so auto-expiry is not
-exercised here -- the seam's own tests cover it, and ``DiarySeamHarness`` takes
-``now=`` so a future fuzzer can drive it.
+The clock is frozen (``EPOCH``, inside the toast window), so auto-expiry never
+occurs within a generated sequence -- the seam's own tests cover it, and both
+sides' ``undo`` accept ``now=`` so a test can drive the window shut (a late tap
+consumes the pointer and leaves the entry deleted).
 """
 from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from foodcore.diary import (
+    TOAST_WINDOW_SECONDS,
     EditSheet,
     LogEntry,
     LogToast,
     delete_handler_for,
+    delete_toast_for,
+    restore_handler_for,
     save_handler_for,
     undo_handler_for,
 )
 
 #: The operations a sequence is made of. ``re-log`` repeats the most recent
-#: entry's fields; ``delete`` is the edit sheet's Delete on the most recent
-#: entry (full removal of that entry -- the seam has no clear-all).
+#: entry's fields; ``delete`` is the Delete control on the most recent entry:
+#: the entry leaves the store and waits in the delete toast's ephemeral slot
+#: until the window shuts (the seam has no clear-all).
 OpType = Literal["log", "edit", "undo", "re-log", "delete"]
 
 #: Ops that carry entry fields.
@@ -78,6 +86,12 @@ _LOG_FIELDS = ("log", "edit", "re-log")
 #: Fixed instant every toast is minted against (frozen clock, inside the
 #: window), so sequences are deterministic.
 EPOCH = datetime(2026, 1, 1, 12, 0, 0)
+
+#: The instant the frozen-clock toast window shuts. Every toast (log and
+#: delete) is minted at ``EPOCH`` and lives ``TOAST_WINDOW_SECONDS``, so a
+#: reference-side ``undo(now=...)`` expires on exactly the same instant the
+#: real toast's ``is_expired`` would (``now >= EPOCH + window``).
+_WINDOW_ENDS = EPOCH + timedelta(seconds=TOAST_WINDOW_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -122,17 +136,23 @@ class ReferenceModel:
     """Plain in-memory mirror of the seam's storage semantics (stdlib only).
 
     Entries carry a monotonically increasing ordinal minted at log time; the
-    undo pointer names the ordinal the most recent log minted, exactly like the
-    real seam's recent-entry pointer names the entry that log produced. Edits
-    replace fields at an ordinal without moving it; deletes drop the most
-    recent entry; every undo tap consumes the pointer (the seam keeps no
-    history, so a second undo has nothing to take back).
+    undo pointer names the ordinal the most recent log or delete minted,
+    exactly like the real seam's recent-entry pointer names the entry that
+    write produced. Edits replace fields at an ordinal without moving it; a
+    delete drops the most recent entry into a single ephemeral slot the delete
+    toast restores from; every undo tap consumes the pointer, so the seam keeps
+    no history beyond that one slot (a second undo has nothing to take back,
+    and a late one finds the window shut).
     """
 
     def __init__(self) -> None:
         self._entries: list[tuple[int, tuple[str, str, float, str | None]]] = []
         self._next_ordinal = 0
         self._pointer: int | None = None
+        # The single ephemeral slot the delete toast's restore targets: the
+        # (ordinal, fields) of the most recently deleted entry, or None. One
+        # slot, never a stack -- the seam keeps no history beyond it.
+        self._deleted: tuple[int, tuple[str, str, float, str | None]] | None = None
 
     def _mint(self) -> int:
         ordinal = self._next_ordinal
@@ -143,6 +163,9 @@ class ReferenceModel:
         ordinal = self._mint()
         self._entries.append((ordinal, (day, meal, kcal, note)))
         self._pointer = ordinal
+        # A fresh log mints a fresh toast: whatever the delete slot held is
+        # gone, so the previously deleted entry is unrecoverable.
+        self._deleted = None
         return True
 
     def re_log(self, day: str, meal: str, kcal: float, note: str | None = None) -> bool:
@@ -157,21 +180,36 @@ class ReferenceModel:
         self._entries[-1] = (ordinal, (day, meal, kcal, note))
         return True
 
-    def undo(self) -> bool:
+    def undo(self, now: datetime | None = None) -> bool:
         pointer = self._pointer
         self._pointer = None  # every tap consumes the pointer: no history kept
         if pointer is None:
             return False
+        if now is not None and now >= _WINDOW_ENDS:
+            # The window shut before the tap landed: the entry stays deleted
+            # and the tap has spent the pointer (the seam keeps no history).
+            return False
         for i, (ordinal, _) in enumerate(self._entries):
             if ordinal == pointer:
-                del self._entries[i]
+                del self._entries[i]  # a log-undo: take the entry back out
                 return True
-        return False  # the pointed entry was already deleted
+        if self._deleted is not None and self._deleted[0] == pointer:
+            # A delete-undo inside the window: re-insert the held entry at its
+            # original ordinal and empty the slot (spent, not stacked).
+            ordinal, fields = self._deleted
+            self._entries.append((ordinal, fields))
+            self._deleted = None
+            return True
+        return False
 
     def delete(self) -> bool:
         if not self._entries:
             return False
-        self._entries.pop()
+        popped = self._entries.pop()
+        # The delete toast holds this one entry for the window; a later delete
+        # replaces it, so the seam never stacks more than one.
+        self._deleted = popped
+        self._pointer = popped[0]
         return True
 
     # -- queries (the surface the generator reads) --
@@ -183,7 +221,11 @@ class ReferenceModel:
         return self._entries[-1][1] if self._entries else None
 
     def undoable(self) -> bool:
-        return any(ordinal == self._pointer for ordinal, _ in self._entries)
+        if self._pointer is None:
+            return False
+        if any(ordinal == self._pointer for ordinal, _ in self._entries):
+            return True  # a log pointer: its entry still survives
+        return self._deleted is not None and self._deleted[0] == self._pointer
 
     def receipt(self) -> str:
         return _format_receipt(self.entries(), self.undoable())
@@ -275,10 +317,10 @@ class DiarySeamHarness:
         )
         return sheet.save_edits()
 
-    def undo(self) -> bool:
+    def undo(self, now: datetime | None = None) -> bool:
         if self._toast is None:
             return False
-        result = self._toast.confirm(self._now)
+        result = self._toast.confirm(now if now is not None else self._now)
         self._toast = None  # every tap consumes the toast: no history kept
         self._pointer_ordinal = None
         return result
@@ -287,7 +329,33 @@ class DiarySeamHarness:
         if not self._log:
             return False
         entry = self._log[-1]
-        return delete_handler_for(entry, remove=self._remove)()
+        return delete_handler_for(
+            entry, remove=self._remove, on_deleted=self._mint_delete_toast
+        )()
+
+    def _restore(self, target: LogEntry) -> bool:
+        # The host's write path, untouched: a restore re-inserts the entry at
+        # its original ordinal, exactly where the delete took it from.
+        ordinal = self._ordinal_by_id.get(id(target))
+        if ordinal is None:
+            return False
+        self._log.append(target)
+        self._ordinals.append(ordinal)
+        return True
+
+    def _mint_delete_toast(self, deleted: LogEntry) -> None:
+        # The on_deleted hook delete_handler_for calls after a successful
+        # remove: the same windowed delete toast a host mints, its undo
+        # restoring through restore_handler_for. Only one toast is ever live,
+        # so the previous one (and the entry it held) is simply dropped -- no
+        # history stack, exactly the ephemeral slot the reference mirrors.
+        self._pointer_ordinal = self._ordinal_by_id.get(id(deleted))
+        self._toast = delete_toast_for(
+            deleted,
+            summary=f"Deleted: {deleted.note or deleted.meal}",
+            restore=restore_handler_for(deleted, restore=self._restore),
+            now=self._now,
+        )
 
     # -- queries (the surface the generator reads) --
 
@@ -300,7 +368,11 @@ class DiarySeamHarness:
     def undoable(self) -> bool:
         if self._toast is None or self._toast.is_expired(self._now):
             return False
-        return any(o == self._pointer_ordinal for o in self._ordinals)
+        # Every live toast carries a valid tap target: a log toast's entry
+        # still survives in the log, a delete toast's entry waits in the
+        # ephemeral slot it was minted with. The pointer is minted with the
+        # toast and spent with it, so a live toast means an undo is available.
+        return self._pointer_ordinal is not None
 
     def receipt(self) -> str:
         return _format_receipt(self.entries(), self.undoable())
@@ -361,7 +433,8 @@ _NOTES = ("mom cooked", "pizza", "salad", None)
 # Operation weights, gated on what the store currently allows so every emitted
 # operation is executable (see the degenerate cases in the module docstring):
 # log is always allowed; edit/re-log/delete need an entry to act on; undo needs
-# a live, unexpired pointer whose entry still survives.
+# a live, unexpired toast -- which after a delete means the delete toast holding
+# the one ephemeral entry, so delete->undo rows are generated too.
 _WEIGHTS = {"log": 3.0, "edit": 2.0, "undo": 2.0, "re-log": 1.0, "delete": 2.0}
 
 
@@ -391,8 +464,11 @@ def generate_sequence(
                 ("re-log", _WEIGHTS["re-log"]),
                 ("delete", _WEIGHTS["delete"]),
             ]
-            if store.undoable():
-                available.append(("undo", _WEIGHTS["undo"]))
+        # undo is offered whenever its toast is live -- including right after a
+        # delete emptied the store, where the delete toast is the only way
+        # back. That is what generates the delete->undo rows.
+        if store.undoable():
+            available.append(("undo", _WEIGHTS["undo"]))
         total = sum(weight for _, weight in available)
         r = rng.random() * total
         chosen = "log"

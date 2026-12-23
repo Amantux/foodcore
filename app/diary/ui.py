@@ -22,6 +22,15 @@ Only the last logged entry is ever undoable. Each successful log mints a fresh
 recent-entry pointer and a fresh undo handler; no history is kept, so an Undo can
 only ever take back the entry it was minted for.
 
+A deleted entry gets the same time-boxed undo. After a delete that went through,
+the host mints the delete toast -- :func:`delete_toast_for` -- which holds the
+deleted entry as the toast's recent-entry pointer for the window and a restore
+handler (:func:`restore_handler_for`) that re-inserts it through the host's write
+path. The delete handler's optional ``on_deleted`` hook is what tells the host
+the delete went through, so a failed delete never mints a toast. Only one deleted
+entry is ever held: no history is kept, nothing is persisted, and the full-delete
+flow is untouched.
+
 Tapping a logged entry opens the diary's small inline edit sheet -- not a full
 page -- with controls for the entry's quantity, meal slot and time, plus Save and
 Delete actions.
@@ -104,7 +113,9 @@ __all__ = [
     "undo_handler_for",
     "save_handler_for",
     "delete_handler_for",
+    "restore_handler_for",
     "LogToast",
+    "delete_toast_for",
     "EditSheet",
     # the 'Log again' row: the one-tap re-log over foodcore.store's writer path
     "LogAgainChip",
@@ -205,6 +216,26 @@ def undo_handler_for(
     return _undo
 
 
+def restore_handler_for(
+    entry: LogEntry,
+    *,
+    restore: Callable[[LogEntry], bool],
+    refresh: RefreshHandler | None = None,
+) -> UndoHandler:
+    """Mint the one-tap Restore handler that puts the deleted ``entry`` back.
+
+    The mirror of :func:`undo_handler_for` for the delete toast: the
+    storage-facing callable ``restore`` re-inserts the deleted entry through the
+    host's write path instead of removing it. The handler closes over the
+    deleted entry -- the toast's recent-entry pointer -- and delegates to
+    :func:`undo_handler_for`, so the refresh hook fires after the attempt,
+    including on failure (rollback), exactly as it does for a log undo. The
+    toast's auto-expiry window is enforced by the toast itself before it ever
+    reaches the handler.
+    """
+    return undo_handler_for(entry, remove=restore, refresh=refresh)
+
+
 def save_handler_for(
     *,
     save: Callable[[LogEntry], bool],
@@ -238,6 +269,7 @@ def delete_handler_for(
     *,
     remove: Callable[[LogEntry], bool],
     refresh: RefreshHandler | None = None,
+    on_deleted: Callable[[LogEntry], None] | None = None,
 ) -> DeleteHandler:
     """Mint the one-tap Delete handler that takes back the diary entry being edited.
 
@@ -248,12 +280,22 @@ def delete_handler_for(
     ``refresh`` is the mutation hook: after the delete attempt it recomputes the
     summary card, so the card never lags a mutation and -- on a failed delete --
     rolls the display back rather than leaving a stale card behind.
+
+    ``on_deleted`` is the optional hook that mints the delete toast: after a
+    delete that went through -- and after the refresh hook -- it is called with
+    the deleted entry, so the host can show the time-boxed restore toast
+    (:func:`delete_toast_for`). A failed delete never calls it, so a failed
+    delete never mints a toast. With no hook the handler behaves exactly as it
+    always has: remove + refresh, and the return value says whether the delete
+    went through.
     """
 
     def _delete() -> bool:
         went_through = bool(remove(entry))
         if refresh is not None:
             refresh()
+        if went_through and on_deleted is not None:
+            on_deleted(entry)
         return went_through
 
     return _delete
@@ -311,6 +353,40 @@ class LogToast:
         if self.undo is None or self.is_expired(now):
             return False
         return bool(self.undo())
+
+
+def delete_toast_for(
+    deleted: LogEntry,
+    *,
+    summary: str,
+    restore: UndoHandler | None,
+    window_seconds: int = TOAST_WINDOW_SECONDS,
+    now: datetime | None = None,
+    undo_label: str = UNDO_LABEL,
+) -> LogToast:
+    """Mint the delete toast: the time-boxed one-tap undo of a deleted entry.
+
+    The thin semantic factory beside :meth:`LogToast.after_log`: the same toast
+    component, the same summary / undo / expires_at / entry fields, and the same
+    auto-expiry and confirm semantics. The deleted entry is the toast's
+    recent-entry pointer for the window, and ``restore`` is the undo handler the
+    rendered control taps -- mint it with :func:`restore_handler_for` so the
+    entry is re-inserted through the host's write path instead of removed.
+
+    ``summary`` is the delete outcome the user reads and the outcome live region
+    announces; the host passes it pre-built -- ``describe_outcome("delete",
+    remaining, detail)`` -- and the factory does not compute it. Only one deleted
+    entry is ever held: no history is kept, nothing is persisted, and once the
+    window elapses the entry stays deleted.
+    """
+    return LogToast.after_log(
+        summary,
+        entry=deleted,
+        undo=restore,
+        window_seconds=window_seconds,
+        now=now,
+        undo_label=undo_label,
+    )
 
 
 @dataclass(frozen=True)

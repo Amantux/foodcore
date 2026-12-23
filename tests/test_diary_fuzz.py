@@ -26,11 +26,12 @@ seeded sequence is driven against both sides in lockstep:
      with the same draft must leave the canonical digest unchanged. The
      fresh-write side of re-log is covered by the per-step cross-side
      agreement: every tap must land exactly where the model says it lands.
-  3. no residue after a full delete: whenever a delete empties the store the
-     state must be empty/none -- no entries, receipt ``"#idle"``, nothing
-     undoable -- and probe taps (delete, undo) must all be False with the
-     state unchanged: a mutation (edit) followed by the sheet's Delete on the
-     last entry must leave nothing behind.
+  3. a full delete leaves the store empty but the window open: whenever a
+     delete empties the store the state must be empty, yet ``undoable()`` is
+     True -- the windowed delete toast holds the one entry it deleted last --
+     and the delete probe stays False. The undo tap is deliberately not probed
+     here (it would restore the entry and desync the sequence); the restore
+     path is covered by the ledger guards in ``tests/test_diary_model.py``.
 
 Determinism / replay: the default seeds are module-level constants and the
 same seed always reproduces the identical sequence and run. Set
@@ -167,27 +168,20 @@ class _SequenceRunner:
                     f"double={self.real.receipt()!r}"
                 )
 
-        # Invariant 3: no residue after a full delete. When a delete empties
-        # the store (an edit followed by the sheet's Delete on the last
-        # entry), the state must be empty/none and every probe tap must be
-        # False with the state unchanged.
+        # Invariant 3: a full delete leaves the store empty but the window
+        # open. The windowed delete toast holds the one entry it deleted
+        # last, so undoable() is True; the delete probe stays False (nothing
+        # left to delete). The undo tap is NOT probed -- it would restore the
+        # entry and desync the sequence (covered by the ledger guards in
+        # tests/test_diary_model.py).
         if op.op == "delete":
             if real_result and not self.real.entries():
-                assert self.real.receipt() == "#idle", (
-                    f"{ctx}\n  full delete left a non-idle receipt: {self.real.receipt()!r}"
-                )
-                assert not self.real.undoable(), (
-                    f"{ctx}\n  full delete left something undoable"
+                assert self.real.undoable() is True, (
+                    f"{ctx}\n  full delete lost the delete toast: the one "
+                    f"ephemeral entry should still be undoable"
                 )
                 assert apply_op(self.real, Operation(op="delete")) is False, (
                     f"{ctx}\n  full delete left a deletable entry behind"
-                )
-                assert apply_op(self.real, Operation(op="undo")) is False, (
-                    f"{ctx}\n  full delete left a live undo pointer behind"
-                )
-                assert self.real.receipt() == "#idle", (
-                    f"{ctx}\n  probe taps after a full delete changed state: "
-                    f"{self.real.receipt()!r}"
                 )
 
         self._real_results.append(real_result)
@@ -239,8 +233,11 @@ def test_the_same_seed_replays_the_identical_run():
         )
 
 
-def test_a_mutation_followed_by_a_full_delete_leaves_no_residue():
-    """Deterministic coverage of the no-residue clause: edit, then delete to empty."""
+def test_a_mutation_followed_by_a_full_delete_keeps_only_the_last_entry():
+    """Deterministic coverage of the ephemeral-slot clause: a mutation, then
+    delete to empty. The store ends empty, but the window keeps the ONE
+    last-deleted entry recoverable; the earlier-deleted entry is gone for good
+    (the seam keeps no history stack)."""
     ops = [
         Operation(op="log", day="2026-01-01", meal="breakfast", kcal=250.0, note="salad"),
         Operation(op="log", day="2026-01-01", meal="lunch", kcal=600.0, note=None),
@@ -251,14 +248,20 @@ def test_a_mutation_followed_by_a_full_delete_leaves_no_residue():
             kcal=650.0,
             note="pizza, extra cheese",
         ),  # the mutation
-        Operation(op="delete"),  # the sheet's Delete on the mutated (most recent) entry
+        Operation(op="delete"),  # the Delete control on the mutated (most recent) entry
         Operation(op="delete"),  # full delete: the store is now empty
     ]
     runner = _SequenceRunner(None, ops)
     run = runner.run()
     assert run.entries == (), f"residue after full delete: {run.entries!r}"
-    assert run.receipt == "#idle", f"non-idle receipt after full delete: {run.receipt!r}"
-    # Probe taps on the emptied store: all consumed, nothing changed.
+    # The window keeps exactly one recoverable entry: the last one deleted
+    # (breakfast -- the mutated lunch entry was deleted first and is gone).
+    assert runner.real.undoable() is True, "full delete lost the delete toast"
+    # One undo brings that entry back, field for field.
+    assert runner.real.undo() is True
+    assert tuple(runner.real.entries()) == (
+        ("2026-01-01", "breakfast", 250.0, "salad"),
+    )
+    # A second undo is consumed: no history beyond the one ephemeral entry.
     assert runner.real.undo() is False
-    assert runner.real.delete() is False
-    assert runner.real.receipt() == "#idle"
+    assert runner.real.receipt().endswith("#idle")

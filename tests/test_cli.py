@@ -405,8 +405,27 @@ def test_diary_add_edit_delete_cycle_on_a_temp_db(tmp_path, capsys):
     assert "650" in capsys.readouterr().out
 
     assert main(["diary", "delete", "1", "--db", db]) == 0
-    capsys.readouterr()  # the delete reported on stdout
+    # The delete reports the plain-language outcome sentence: what was
+    # removed, and the entries that remain (none here).
+    assert capsys.readouterr().out == "Deleted: Dinner. 0 entries today.\n"
     assert main(["diary", "list", "--db", db]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_diary_delete_names_the_entry_and_counts_the_remaining(tmp_path, capsys):
+    db = diary_db(tmp_path)
+    main(["diary", "add", "Lunch", "--kcal", "500", "--db", db])
+    main(["diary", "add", "Dinner", "--kcal", "700", "--db", db])
+    capsys.readouterr()
+
+    # Deleting entry 1 leaves the one other entry: the sentence names what
+    # was removed and the count that remains, singular.
+    assert main(["diary", "delete", "1", "--db", db]) == 0
+    assert capsys.readouterr().out == "Deleted: Lunch. 1 entry today.\n"
+    assert [entry["title"] for entry in diary_store.list_entries(db=db)] == ["Dinner"]
+
+    # Deleting the missing id is still the failure path: no sentence, exit 1.
+    assert main(["diary", "delete", "99", "--db", db]) == 1
     assert capsys.readouterr().out == ""
 
 

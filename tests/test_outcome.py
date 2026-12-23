@@ -20,6 +20,18 @@ def test_re_log_plural_entries():
     assert describe_outcome("re-log", remaining=2) == "Entry re-logged. 2 entries today."
 
 
+def test_delete_singular_entry():
+    assert describe_outcome(
+        "delete", remaining=1, detail="2 eggs + toast"
+    ) == "Deleted: 2 eggs + toast. 1 entry today."
+
+
+def test_delete_plural_entries():
+    assert describe_outcome(
+        "delete", remaining=3, detail="oat porridge"
+    ) == "Deleted: oat porridge. 3 entries today."
+
+
 def test_export_only_names_the_consequence():
     assert describe_outcome("export") == "Diary exported."
 

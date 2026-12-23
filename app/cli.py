@@ -23,7 +23,17 @@ import sqlite3
 import sys
 
 from .datasets import DatasetError, build_dataset, check_dataset, load_dataset
-from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .diary import (
+    add_entry,
+    day_totals,
+    delete_entry,
+    get_entry,
+    import_csv,
+    init_db,
+    list_entries,
+    update_entry,
+)
+from .outcome import describe_outcome
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -293,12 +303,21 @@ def _diary_edit(args) -> int:
 def _diary_delete(args) -> int:
     try:
         init_db(db=args.db)
+        # The entry is read before it is deleted, so its title can name what
+        # was removed in the plain-language sentence. A delete that went
+        # through implies the read found the row, so ``entry`` is not None
+        # on the success path below.
+        entry = get_entry(args.entry_id, db=args.db)
         deleted = delete_entry(args.entry_id, db=args.db)
     except (ValueError, sqlite3.Error) as exc:
         print(f"foodcore: {exc}", file=sys.stderr)
         return 1
     if deleted:
-        print(f"deleted entry {args.entry_id}")
+        # The same plain-language sentence the host UI announces for a delete:
+        # what was removed, and the entries that remain. The remaining count
+        # comes from the store's own listing, after the delete.
+        remaining = len(list_entries(db=args.db))
+        print(describe_outcome("delete", remaining=remaining, detail=entry["title"]))
         return 0
     print(f"no entry {args.entry_id}", file=sys.stderr)
     return 1
