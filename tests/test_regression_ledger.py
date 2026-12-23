@@ -191,6 +191,19 @@ LEDGER = [
             "test_no_detail_contains_a_machine_artifact"
         ),
     ),
+    Regression(
+        pr="#52",
+        idea="idea 403",
+        invariant=(
+            "an edit's undo restores the pre-edit entry under the same id, "
+            "and the pending edit-snapshot never crosses into persistence, "
+            "export, or sync"
+        ),
+        guard=(
+            "tests/test_diary_store.py::"
+            "test_undo_last_edit_restores_the_pre_edit_entry_under_the_same_id"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

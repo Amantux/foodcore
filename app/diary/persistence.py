@@ -253,6 +253,16 @@ def upsert_entry(conn: sqlite3.Connection, entry: Entry) -> Entry:
     return stored
 
 
+def get_entry(conn: sqlite3.Connection, entry_id: int) -> Entry | None:
+    """Read one diary entry by id; ``None`` when there is no such row."""
+    row = conn.execute(
+        "SELECT id, food_key, measure, grams, note, created_at, provenance "
+        "FROM diary_entry WHERE id = ?",
+        (int(entry_id),),
+    ).fetchone()
+    return _row_entry(row) if row is not None else None
+
+
 def delete_entry(conn: sqlite3.Connection, entry_id: int) -> bool:
     """Delete one diary entry by id; False when there was nothing to delete."""
     cursor = conn.execute(

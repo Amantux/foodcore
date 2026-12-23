@@ -38,6 +38,30 @@ snapshot's `expires_at`). The snapshot is process-local and ephemeral: it is nev
 persisted, never serialised and never handed to the store, the export payload or the
 model. It is pruned once the undo window elapses, and an undo drops it immediately.
 
+### Edit undo: the pre-edit snapshot
+
+Editing an existing entry is undoable in the same window. When an edit save
+upserts over an existing entry id, the store (`DiaryStore`) captures the pre-edit
+entry as an `UndoSnapshot` keyed by that entry id. The latest pending
+edit-snapshot per id wins — a second edit replaces the first, so undo takes back
+only the latest edit. The edit-save confirmation (`LogToast` with the "Saved"
+summary) is time-boxed by the same `TOAST_WINDOW_SECONDS` window as the log
+toast.
+
+The edit-snapshot follows the same rule as the log snapshot: ephemeral and
+device-local, never persisted, never exported, never synced. On the way back it
+is re-validated through the versioned `UndoSnapshot.from_dict` gate — a snapshot
+with a missing or unknown schema version is refused with the existing refusal
+errors, the malformed snapshot is discarded, and the entry is left untouched.
+
+`DiaryStore.undo_last_edit()` restores the pre-edit entry **under the same id**,
+carrying the snapshot's own provenance, through the single write path — so
+provenance is stamped in exactly one place and the restored entry is final state.
+It never inserts: if the entry is gone (deleted, or purged), the snapshot is
+discarded and the undo is a no-op — a deleted entry is never resurrected. The log
+undo stays a tombstone; the edit undo is the restore, and neither hands its
+snapshot to the synced store, the export payload or the model.
+
 ### The tombstone-vs-restore rule
 
 Undo takes the just-logged entry back by deleting the current row, through the

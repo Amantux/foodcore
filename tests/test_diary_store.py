@@ -175,6 +175,168 @@ def test_undo_last_on_an_empty_diary_is_a_noop(store):
     assert store.undo_last() is None
 
 
+# --- edit undo: the pre-edit snapshot, captured on the edit path ----------------
+
+
+# Mutation-checked 2026-12-23: ledger row #52 (idea 403) -- drop the edit-path snapshot capture or undo_last_edit and the pre-edit entry is not restored under the same id; this goes red.
+def test_undo_last_edit_restores_the_pre_edit_entry_under_the_same_id(store):
+    """One tap of undo after an edit save takes the entry back to the state it
+    was in before the edit — under the same id, with the pre-edit provenance."""
+    original = store.upsert_entry(make_entry(), make_provenance())
+    store.upsert_entry(
+        make_entry(
+            id=original.id,
+            timestamp="2026-12-02T13:00:00+00:00",
+            payload={
+                "food_key": "usda:168894",
+                "measure": "tbsp",
+                "grams": 200.0,
+                "note": "more",
+            },
+        ),
+        make_provenance(source_id="168894"),
+    )
+
+    restored = store.undo_last_edit()
+
+    assert restored is not None
+    assert restored.id == original.id
+    assert restored.food_key == "usda:168893"
+    assert restored.measure == "cup"
+    assert restored.grams == 125.0
+    assert restored.note == ""
+    assert restored.created_at == "2026-12-02T12:00:00+00:00"
+    # The snapshot's own provenance is authoritative: the restored entry keeps
+    # the provenance the pre-edit entry carried, not the edit's.
+    assert restored.provenance == make_provenance()
+    # The edit is gone from the log: one row, back at its pre-edit state.
+    assert [entry.id for entry in store.list_recent()] == [original.id]
+    assert store.list_recent()[0].grams == 125.0
+
+
+def test_undo_last_edit_returns_none_when_no_edit_snapshot_is_pending(store):
+    # A fresh store has nothing pending.
+    assert store.undo_last_edit() is None
+    # A create is not an edit: it captures no snapshot.
+    store.upsert_entry(make_entry(), make_provenance())
+    assert store.undo_last_edit() is None
+    # An id that names no existing row is a create too.
+    store.upsert_entry(make_entry(id=999), make_provenance())
+    assert store.undo_last_edit() is None
+
+
+def test_undo_last_edit_takes_back_only_the_latest_edit(store):
+    first = store.upsert_entry(make_entry(), make_provenance())
+    store.upsert_entry(
+        make_entry(
+            id=first.id,
+            payload={"food_key": "usda:168893", "measure": "cup", "grams": 200.0},
+        ),
+        make_provenance(),
+    )
+    store.upsert_entry(
+        make_entry(
+            id=first.id,
+            payload={"food_key": "usda:168893", "measure": "cup", "grams": 300.0},
+        ),
+        make_provenance(),
+    )
+
+    restored = store.undo_last_edit()
+
+    # The latest edit (200 -> 300) is taken back; the earlier one (125 -> 200)
+    # stays in effect — its snapshot was replaced when the second edit landed.
+    assert restored is not None
+    assert restored.grams == 200.0
+    assert store.list_recent()[0].grams == 200.0
+
+
+@pytest.mark.parametrize("version", ["missing", "2", None, 1])
+def test_undo_last_edit_refuses_a_snapshot_with_an_unreadable_schema_version(store, version):
+    entry = store.upsert_entry(make_entry(), make_provenance())
+    store.upsert_entry(
+        make_entry(
+            id=entry.id,
+            payload={"food_key": "usda:168893", "measure": "cup", "grams": 200.0},
+        ),
+        make_provenance(),
+    )
+    snapshot = store._edit_snapshots[entry.id]
+    if version == "missing":
+        del snapshot["version"]
+    else:
+        snapshot["version"] = version
+
+    with pytest.raises(ValueError):
+        store.undo_last_edit()
+
+    # The entry is left untouched — still the edited state — and the malformed
+    # snapshot is discarded, so it cannot poison the undo after it.
+    assert store.list_recent()[0].grams == 200.0
+    assert store._edit_snapshots == {}
+    assert store.undo_last_edit() is None
+
+
+def test_undo_last_discards_the_edit_snapshot_of_the_entry_it_removes(store):
+    entry = store.upsert_entry(make_entry(), make_provenance())
+    store.upsert_entry(
+        make_entry(
+            id=entry.id,
+            payload={"food_key": "usda:168893", "measure": "cup", "grams": 200.0},
+        ),
+        make_provenance(),
+    )
+    assert store._edit_snapshots  # an edit snapshot is pending
+
+    assert store.undo_last() is not None
+
+    # The row is gone for good: its edit snapshot went with it, so the edit
+    # undo can never resurrect the deleted row.
+    assert store._edit_snapshots == {}
+    assert store.undo_last_edit() is None
+    assert store.list_recent() == []
+
+
+def test_purge_all_clears_the_pending_edit_snapshots(store):
+    entry = store.upsert_entry(make_entry(), make_provenance())
+    store.upsert_entry(
+        make_entry(
+            id=entry.id,
+            payload={"food_key": "usda:168893", "measure": "cup", "grams": 200.0},
+        ),
+        make_provenance(),
+    )
+
+    assert store.purge_all() == 1
+
+    assert store._edit_snapshots == {}
+    assert store.undo_last_edit() is None
+    assert store.list_recent() == []
+
+
+def test_the_edit_snapshot_never_leaves_the_device(store):
+    entry = store.upsert_entry(make_entry(), make_provenance())
+    store.upsert_entry(
+        make_entry(
+            id=entry.id,
+            payload={"food_key": "usda:168893", "measure": "cup", "grams": 200.0},
+        ),
+        make_provenance(),
+    )
+
+    # The snapshot is not an exported row: the export carries the edited
+    # state only, never the pre-edit one.
+    exported = store.export()
+    assert len(exported) == 1
+    assert exported[0]["grams"] == 200.0
+
+    # A fresh store on the same file reads the edit back — but the undo
+    # snapshot is device-local and in-memory, so it does not survive.
+    reopened = DiaryStore(store.path)
+    assert [row.grams for row in reopened.list_recent()] == [200.0]
+    assert reopened.undo_last_edit() is None
+
+
 # --- export -----------------------------------------------------------------
 
 

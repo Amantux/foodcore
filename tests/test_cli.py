@@ -398,7 +398,11 @@ def test_diary_add_edit_delete_cycle_on_a_temp_db(tmp_path, capsys):
     assert entry["kind"] == "food"
     assert entry["when"]
 
+    capsys.readouterr()  # the add reported its entry id
     assert main(["diary", "edit", "1", "--kcal", "650", "--db", db]) == 0
+    # The edit answers with the plain-language outcome sentence, not the
+    # row id (idea 316: no machine artifacts in human-readable strings).
+    assert capsys.readouterr().out == "Entry edited. 1 entry today.\n"
     assert diary_store.get_entry(1, db=db)["kcal"] == 650.0
 
     assert main(["diary", "list", "--db", db]) == 0
@@ -408,6 +412,22 @@ def test_diary_add_edit_delete_cycle_on_a_temp_db(tmp_path, capsys):
     capsys.readouterr()  # the delete reported on stdout
     assert main(["diary", "list", "--db", db]) == 0
     assert capsys.readouterr().out == ""
+
+
+def test_diary_edit_counts_the_edited_entries_own_day(tmp_path, capsys):
+    db = diary_db(tmp_path)
+    main(["diary", "add", "Breakfast", "--kcal", "300",
+          "--when", "2026-11-25T08:30:00", "--db", db])
+    main(["diary", "add", "Dinner", "--kcal", "600",
+          "--when", "2026-11-25T19:00:00", "--db", db])
+    main(["diary", "add", "Snack", "--kcal", "100",
+          "--when", "2026-11-24T12:00:00", "--db", db])
+    capsys.readouterr()  # the adds reported their entry ids
+
+    # Editing an entry of 2026-11-25 counts that day's entries only: the
+    # 2026-11-24 entry is not part of the sentence.
+    assert main(["diary", "edit", "1", "--kcal", "350", "--db", db]) == 0
+    assert capsys.readouterr().out == "Entry edited. 2 entries today.\n"
 
 
 def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):

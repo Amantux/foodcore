@@ -12,6 +12,7 @@ The shape is always the same: the consequence, then the state that follows it.
 * ``log``         -> ``"Entry logged. 5 entries today."``
 * ``edit``        -> ``"Entry edited. 1 entry today."``
 * ``undo``        -> ``"Last entry undone. 4 entries today."``
+* ``edit-undone`` -> ``"Edit undone. 1 entry today."``
 * ``re-log``      -> ``"Entry re-logged. 2 entries today."``
 * ``export``      -> ``"Diary exported."``
 * ``full-delete`` -> ``"Diary deleted. 0 entries remain."``
@@ -57,6 +58,8 @@ def describe_outcome(
         return f"Entry edited. {_entries_word(remaining)} today."
     if action == "undo":
         return f"Last entry undone. {_entries_word(remaining)} today."
+    if action == "edit-undone":
+        return f"Edit undone. {_entries_word(remaining)} today."
     if action == "re-log":
         return f"Entry re-logged. {_entries_word(remaining)} today."
     if action == "export":

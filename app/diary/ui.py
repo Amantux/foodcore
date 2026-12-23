@@ -34,6 +34,16 @@ upsert; deleting removes the entry being edited.
 No schema change: the owning session keeps the sheet's state in memory and the
 storage keeps whatever writes it receives.
 
+A successful edit save shows the same kind of transient toast: the 'Saved'
+summary (``EDIT_SAVED_SUMMARY``) with the Undo control, minted by
+:meth:`LogToast.after_log` with the handler :func:`undo_handler_for` mints --
+except this host's ``remove`` restores the pre-edit entry under the same entry
+rather than dropping it, so one tap of Undo inside the window takes the edit
+back, and the mutation hook refreshes the summary card either way. The
+edit-undo outcome is announced through its own polite live region, and focus
+returns to the edit control; the region carries the announcement and is never
+the focus target, for the same reason the delete outcome's region is not.
+
 The home / day view also renders the diary's 'Log again' row: a horizontally
 scrollable strip of one-tap re-log chips, best first, at most ``LOG_AGAIN_LIMIT``
 of them, taken from the user's per-user last-used ranking. Each chip is a single
@@ -95,6 +105,7 @@ __all__ = [
     "TOAST_WINDOW_SECONDS",
     "UNDO_LABEL",
     "SAVE_LABEL",
+    "EDIT_SAVED_SUMMARY",
     "DELETE_LABEL",
     "LOG_AGAIN_LIMIT",
     "UndoHandler",
@@ -126,6 +137,9 @@ __all__ = [
     "DELETE_OUTCOME_LIVE_REGION_ID",
     "DELETE_OUTCOME_LIVE_REGION_ROLE",
     "DELETE_OUTCOME_FOCUS_TARGET",
+    "EDIT_UNDO_OUTCOME_LIVE_REGION_ID",
+    "EDIT_UNDO_OUTCOME_LIVE_REGION_ROLE",
+    "EDIT_UNDO_OUTCOME_FOCUS_TARGET",
 ]
 
 #: How long the post-log toast stays on screen before it auto-expires, in seconds.
@@ -136,6 +150,13 @@ UNDO_LABEL = "Undo"
 
 #: The label of the Save control the edit sheet renders.
 SAVE_LABEL = "Save"
+
+#: The summary line of the toast shown after a successful edit save: 'Saved',
+#: the edit-save counterpart of the post-log toast's logged summary. The toast
+#: shape is the same one :meth:`LogToast.after_log` mints -- the summary line,
+#: the Undo control, the auto-expiry window -- except the handler wired into
+#: this host's undo restores the pre-edit entry instead of dropping it.
+EDIT_SAVED_SUMMARY = "Saved"
 
 #: The label of the Delete control the edit sheet renders.
 DELETE_LABEL = "Delete"
@@ -549,6 +570,24 @@ DELETE_OUTCOME_LIVE_REGION_ROLE = "status"
 #: focus target, because a polite live region (``role="status"``) is not focusable
 #: and focus aimed at it silently fails.
 DELETE_OUTCOME_FOCUS_TARGET = "diary-export"
+
+#: The aria-live region the edit-undo outcome is announced through, by stable id,
+#: mirroring the delete outcome's region: the host renders it and writes the
+#: outcome sentence into it when the tap of Undo takes the edit back.
+EDIT_UNDO_OUTCOME_LIVE_REGION_ID = "edit-undo-outcome"
+
+#: The politeness of the edit-undo outcome live region: polite
+#: (``role="status"``), the same politeness the delete outcome's region carries.
+#: The announced outcome is the ``describe_outcome('edit-undone', remaining=...)``
+#: sentence — "Edit undone. N entries today." — plain language, no machine
+#: artifact; the sentence belongs to the outcome module, not to this UI state.
+EDIT_UNDO_OUTCOME_LIVE_REGION_ROLE = "status"
+
+#: The focusable element the post-edit-undo focus lands on: the entry's EDIT
+#: control — the quick action the user tapped to open the edit sheet. Focus
+#: returns to it once the undo goes through; the announcement live region is
+#: never the focus target, for the same reason the delete outcome's is not.
+EDIT_UNDO_OUTCOME_FOCUS_TARGET = "diary-entry-edit"
 
 
 @dataclass(frozen=True)

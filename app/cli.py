@@ -24,6 +24,7 @@ import sys
 
 from .datasets import DatasetError, build_dataset, check_dataset, load_dataset
 from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .outcome import describe_outcome
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -286,7 +287,16 @@ def _diary_edit(args) -> int:
     if updated is None:
         print(f"no entry {args.entry_id}", file=sys.stderr)
         return 1
-    print(f"updated entry {args.entry_id}")
+    # The outcome sentence replaces "updated entry {id}": the id-in-message
+    # is the machine artifact idea 316 removed. The count is the edited
+    # entry's OWN day -- an edit can move an entry across days, and the
+    # sentence speaks of the day the entry now belongs to.
+    day = str(updated["when"])[:10]
+    remaining = sum(
+        1 for entry in list_entries(db=args.db)
+        if str(entry["when"])[:10] == day
+    )
+    print(describe_outcome("edit", remaining=remaining))
     return 0
 
 

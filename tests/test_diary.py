@@ -8,7 +8,9 @@ the 'Log again' row's one-tap re-log and 'Logged' confirmation, and the
 full-delete control's named trigger, confirmation dialog, outcome announcement
 and post-delete focus.
 
-The toast / edit-sheet tests pin the post-log undo and the inline edit behaviour;
+The toast / edit-sheet tests pin the post-log undo, the inline edit behaviour
+and the edit-save 'Saved' toast with its one-tap edit-undo and announced
+outcome;
 the seam tests pin that provenance is assigned at the write paths, never copied
 from the payload -- the in-memory ``EntryStore`` seam, the SQLite household food
 log, and the SQLite storage seam (``open_diary`` / ``upsert_entry`` /
@@ -33,6 +35,10 @@ from foodcore.diary import (
     DELETE_OUTCOME_FOCUS_TARGET,
     DELETE_OUTCOME_LIVE_REGION_ID,
     DELETE_OUTCOME_LIVE_REGION_ROLE,
+    EDIT_SAVED_SUMMARY,
+    EDIT_UNDO_OUTCOME_FOCUS_TARGET,
+    EDIT_UNDO_OUTCOME_LIVE_REGION_ID,
+    EDIT_UNDO_OUTCOME_LIVE_REGION_ROLE,
     LOG_AGAIN_LIMIT,
     PROVENANCE_IMPORTED,
     PROVENANCE_MANUAL,
@@ -59,6 +65,7 @@ from foodcore.diary import (
     upsert_entry,
 )
 from foodcore.diary import db
+from foodcore.outcome import describe_outcome
 from foodcore.provenance import VocabularyError
 from foodcore.store import (
     add_entry,
@@ -465,6 +472,215 @@ def test_a_failed_mutation_still_refreshes_so_the_card_does_not_stay_stale():
     # instead of keeping a stale value.
     assert len(diary) == 2
     assert refreshes == [True]
+
+
+# --- the edit-save toast: 'Saved', the one-tap edit-undo, the announced outcome --
+
+
+def test_a_successful_edit_save_shows_the_saved_toast_with_the_undo_control():
+    """The edit-save toast: the 'Saved' summary, the Undo label, the same window."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    diary: list[LogEntry] = [entry]
+    edited = LogEntry(day="2026-01-01", meal="lunch", kcal=350.0, note="mom cooked, extra portion")
+
+    def save(target: LogEntry) -> bool:
+        diary[0] = target
+        return True
+
+    def restore(target: LogEntry) -> bool:
+        diary[0] = entry
+        return True
+
+    sheet = EditSheet(entry=entry, draft=edited, save=save_handler_for(save=save))
+    assert sheet.save_edits() is True
+    assert diary == [edited]
+
+    toast = LogToast.after_log(
+        EDIT_SAVED_SUMMARY,
+        entry=edited,
+        undo=undo_handler_for(edited, remove=restore),
+        now=_NOW,
+    )
+
+    assert toast.summary == "Saved"
+    assert toast.undo_label == UNDO_LABEL
+    assert toast.expires_at == _NOW + timedelta(seconds=TOAST_WINDOW_SECONDS)
+    assert not toast.is_expired(_NOW)
+
+
+def test_tapping_undo_inside_the_window_restores_the_pre_edit_entry_and_refreshes_the_card():
+    """One tap of Undo takes the edit back: the pre-edit values, card recomputed."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    diary: list[LogEntry] = [entry]
+    edited = LogEntry(day="2026-01-01", meal="lunch", kcal=350.0, note="mom cooked, extra portion")
+
+    def save(target: LogEntry) -> bool:
+        diary[0] = target
+        return True
+
+    def restore(target: LogEntry) -> bool:
+        # The host's edit-undo path: put the pre-edit entry back under the same
+        # entry instead of dropping it.
+        diary[0] = entry
+        return True
+
+    sheet = EditSheet(entry=entry, draft=edited, save=save_handler_for(save=save))
+    assert sheet.save_edits() is True
+
+    card: list[float] = []
+
+    def refresh() -> None:
+        card.append(sum(target.kcal for target in diary))
+
+    toast = LogToast.after_log(
+        EDIT_SAVED_SUMMARY,
+        entry=edited,
+        undo=undo_handler_for(edited, remove=restore, refresh=refresh),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is True
+    # The pre-edit values are back under the same entry -- the edit is taken
+    # back, the entry is not dropped.
+    assert diary == [entry]
+    # The summary card recomputed from the restored store: 300 kcal, not the
+    # edited 350.
+    assert card == [300.0]
+
+
+def test_a_failed_edit_undo_still_refreshes_so_the_card_does_not_stay_stale():
+    """A restore that cannot go through rolls the card back: the hook recomputes."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    diary: list[LogEntry] = [entry]
+    edited = LogEntry(day="2026-01-01", meal="lunch", kcal=350.0, note="mom cooked, extra portion")
+
+    def save(target: LogEntry) -> bool:
+        diary[0] = target
+        return True
+
+    def restore(target: LogEntry) -> bool:
+        return False  # the restore could not go through
+
+    sheet = EditSheet(entry=entry, draft=edited, save=save_handler_for(save=save))
+    assert sheet.save_edits() is True
+
+    card: list[float] = []
+
+    def refresh() -> None:
+        card.append(sum(target.kcal for target in diary))
+
+    toast = LogToast.after_log(
+        EDIT_SAVED_SUMMARY,
+        entry=edited,
+        undo=undo_handler_for(edited, remove=restore, refresh=refresh),
+        now=_NOW,
+    )
+
+    assert toast.confirm(_NOW) is False
+    # The restore did not go through, so the diary kept the edited entry; the
+    # mutation hook recomputed anyway, and the card rolled back to that truth
+    # instead of keeping a stale value.
+    assert diary == [edited]
+    assert card == [350.0]
+
+
+def test_a_second_edit_makes_undo_take_back_only_the_latest_edit():
+    """Two edits, one undo: the host's latest-wins snapshot decides what comes back."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    diary: list[LogEntry] = [entry]
+    # The host's edit-undo snapshots, keyed like the store's: the latest edit
+    # wins, so only the latest edit is take-back-able.
+    pre_edit: dict[int, LogEntry] = {}
+
+    def upsert(target: LogEntry) -> bool:
+        pre_edit.clear()
+        pre_edit[0] = diary[0]  # the entry as it is BEFORE this edit
+        diary[0] = target
+        return True
+
+    def restore(target: LogEntry) -> bool:
+        if 0 not in pre_edit:
+            return False
+        diary[0] = pre_edit[0]
+        return True
+
+    first = LogEntry(day="2026-01-01", meal="lunch", kcal=350.0, note="mom cooked, extra portion")
+    second = LogEntry(
+        day="2026-01-01", meal="lunch", kcal=400.0, note="mom cooked, extra portion, salad"
+    )
+
+    # The first edit: 300 -> 350. Its Saved toast is live, its undo would
+    # restore the original.
+    EditSheet(entry=diary[0], draft=first, save=save_handler_for(save=upsert)).save_edits()
+    toast_one = LogToast.after_log(
+        EDIT_SAVED_SUMMARY,
+        entry=diary[0],
+        undo=undo_handler_for(diary[0], remove=restore),
+        now=_NOW,
+    )
+    assert not toast_one.is_expired(_NOW)
+
+    # The second edit: 350 -> 400. One toast slot: the latest mutation's toast
+    # wins, and the host's snapshot slot now holds the first edit's values.
+    EditSheet(entry=diary[0], draft=second, save=save_handler_for(save=upsert)).save_edits()
+    toast_two = LogToast.after_log(
+        EDIT_SAVED_SUMMARY,
+        entry=diary[0],
+        undo=undo_handler_for(diary[0], remove=restore),
+        now=_NOW,
+    )
+
+    assert toast_two.confirm(_NOW) is True
+    # Only the latest edit is taken back: the diary holds the first edit's
+    # values, not the original entry.
+    assert diary == [first]
+
+
+def test_the_edit_undo_announces_its_outcome_and_lands_focus_on_the_edit_control():
+    """After the undo: the outcome sentence is announced, focus returns to EDIT."""
+    entry = LogEntry(day="2026-01-01", meal="lunch", kcal=300.0, note="mom cooked")
+    diary: list[LogEntry] = [entry]
+    edited = LogEntry(day="2026-01-01", meal="lunch", kcal=350.0, note="mom cooked, extra portion")
+
+    def save(target: LogEntry) -> bool:
+        diary[0] = target
+        return True
+
+    def restore(target: LogEntry) -> bool:
+        diary[0] = entry
+        return True
+
+    sheet = EditSheet(entry=entry, draft=edited, save=save_handler_for(save=save))
+    assert sheet.save_edits() is True
+    toast = LogToast.after_log(
+        EDIT_SAVED_SUMMARY,
+        entry=edited,
+        undo=undo_handler_for(edited, remove=restore),
+        now=_NOW,
+    )
+
+    # The tap of Undo takes the edit back ...
+    assert toast.confirm(_NOW) is True
+    assert diary == [entry]
+
+    # ... and the host announces the outcome and returns focus to the EDIT
+    # control: the sentence is the outcome module's, plain language, the count
+    # of entries left today (one: the restored entry).
+    announced = describe_outcome("edit-undone", remaining=len(diary))
+    assert announced == "Edit undone. 1 entry today."
+    region_id = EDIT_UNDO_OUTCOME_LIVE_REGION_ID
+    assert region_id.strip(), "the outcome live region must exist"
+    assert EDIT_UNDO_OUTCOME_LIVE_REGION_ROLE == "status", (
+        "the edit-undo outcome is announced politely, like the delete outcome"
+    )
+    focus_target = EDIT_UNDO_OUTCOME_FOCUS_TARGET
+    assert focus_target == "diary-entry-edit", "focus returns to the entry's EDIT control"
+    assert focus_target != region_id, (
+        "post-undo focus must land on a focusable control, not the announcement live region"
+    )
+    assert focus_target != DELETE_OUTCOME_FOCUS_TARGET, (
+        "the edit-undo outcome lands on its own focus target, not the delete flow's"
+    )
 
 
 # --- the diary write seam — the only way an entry is created or updated ------

@@ -23,6 +23,12 @@ stack. It is the diary's transient toast + inline edit sheet:
   (``save_handler_for(save=...)``) and ``delete_entry()`` takes the entry back
   through ``delete_handler_for(entry, remove=...)``. Both return False when the
   respective control was never minted.
+- A successful edit save mints the same kind of transient toast with the
+  ``EDIT_SAVED_SUMMARY`` ("Saved") summary and the same Undo control: the
+  handler is minted by ``undo_handler_for`` over the edited entry, but the
+  host's ``remove`` RESTORES the pre-edit entry under the same entry instead of
+  dropping it, so one tap inside the window takes the edit back. The pointer
+  then names the edited entry, and a fresh log replaces the toast.
 - Only the LAST logged entry is ever undoable: each successful log mints a
   fresh pointer and no history is kept.
 
@@ -39,6 +45,16 @@ booleans the seam returned.
 - ``undo`` with nothing to undo (no live toast/pointer) -> False, no change.
 - ``undo`` whose pointed entry was already deleted -> False, no change, and the
   tap consumes the pointer either way (the seam keeps no history).
+- ``undo`` of an armed edit-undo whose edited entry was already deleted ->
+  False, no change (never resurrect); the tap consumes the toast and the
+  snapshot either way.
+- A second ``edit`` on the same entry makes the next undo take back only the
+  latest edit: the snapshot is pop-then-set keyed on the ordinal, so the latest
+  edit wins (the store's rule).
+- A re-save with the SAME draft is not a second write: a save that changes
+  nothing has nothing new to take back, so the pending snapshot -- and the
+  undo's landing point -- stays where it is. Tapping Save twice with the same
+  draft is one write, not two (the fuzzer's double-tap invariant).
 - ``edit`` of a deleted entry: the sheet's target is the most recent SURVIVING
   entry; with an empty diary there is nothing to tap -> False, no change.
 - ``re-log`` after undo is a plain fresh log at the storage layer: a new entry,
@@ -59,6 +75,7 @@ from datetime import datetime
 from typing import Literal
 
 from foodcore.diary import (
+    EDIT_SAVED_SUMMARY,
     EditSheet,
     LogEntry,
     LogToast,
@@ -127,12 +144,24 @@ class ReferenceModel:
     replace fields at an ordinal without moving it; deletes drop the most
     recent entry; every undo tap consumes the pointer (the seam keeps no
     history, so a second undo has nothing to take back).
+
+    A successful edit arms an edit-undo: the pre-edit fields are snapshotted
+    at the entry's ordinal (pop-then-set, so the latest edit wins) and the
+    pointer moves to that ordinal. The next undo tap restores the snapshot
+    under the same ordinal instead of dropping the entry; a fresh log
+    disarms it.
     """
 
     def __init__(self) -> None:
         self._entries: list[tuple[int, tuple[str, str, float, str | None]]] = []
         self._next_ordinal = 0
         self._pointer: int | None = None
+        # ordinal -> the pre-edit fields snapshotted when the entry was last
+        # edited; only reachable while the edit-undo is armed.
+        self._pre_edit: dict[int, tuple[str, str, float, str | None]] = {}
+        # The ordinal an armed edit-undo would restore, None when the pointer
+        # names a plain log (a log replaces an armed edit toast).
+        self._pending_restore: int | None = None
 
     def _mint(self) -> int:
         ordinal = self._next_ordinal
@@ -143,6 +172,9 @@ class ReferenceModel:
         ordinal = self._mint()
         self._entries.append((ordinal, (day, meal, kcal, note)))
         self._pointer = ordinal
+        # A fresh log replaces an armed edit toast: the pointer now names the
+        # new log's ordinal, and the edit-undo is disarmed.
+        self._pending_restore = None
         return True
 
     def re_log(self, day: str, meal: str, kcal: float, note: str | None = None) -> bool:
@@ -153,15 +185,42 @@ class ReferenceModel:
         if not self._entries:
             # Nothing to tap: editing a deleted/missing entry changes nothing.
             return False
-        ordinal, _ = self._entries[-1]
-        self._entries[-1] = (ordinal, (day, meal, kcal, note))
+        ordinal, previous = self._entries[-1]
+        fields = (day, meal, kcal, note)
+        # The edit-undo snapshot: the entry as it was BEFORE this edit,
+        # pop-then-set keyed on the ordinal so the latest edit wins. A save
+        # that changes nothing has nothing new to take back, so the pending
+        # snapshot stays where it is -- the double-tap invariant's undo
+        # landing point does not move either.
+        if fields != previous:
+            self._pre_edit.pop(ordinal, None)
+            self._pre_edit[ordinal] = previous
+        self._entries[-1] = (ordinal, fields)
+        # The edit arms the restore and moves the pointer to this edit's
+        # ordinal, so undoable() agrees with the harness's Saved toast.
+        self._pointer = ordinal
+        self._pending_restore = ordinal
         return True
 
     def undo(self) -> bool:
         pointer = self._pointer
+        pending = self._pending_restore
         self._pointer = None  # every tap consumes the pointer: no history kept
+        self._pending_restore = None
         if pointer is None:
             return False
+        if pending is not None:
+            # An armed edit-undo: restore the pre-edit fields under the same
+            # ordinal instead of dropping the entry. The tap consumes the
+            # snapshot even when the restore cannot go through.
+            snapshot = self._pre_edit.pop(pending, None)
+            if snapshot is None:
+                return False
+            for i, (ordinal, _) in enumerate(self._entries):
+                if ordinal == pending:
+                    self._entries[i] = (ordinal, snapshot)
+                    return True
+            return False  # the edited entry was already deleted: never resurrect
         for i, (ordinal, _) in enumerate(self._entries):
             if ordinal == pointer:
                 del self._entries[i]
@@ -215,6 +274,11 @@ class DiarySeamHarness:
         self._log: list[LogEntry] = []  # surviving entries, log order
         self._ordinals: list[int] = []  # parallel: each entry's log ordinal
         self._ordinal_by_id: dict[int, int] = {}
+        # ordinal -> the pre-edit entry captured when the edit-save toast was
+        # minted. Pop-then-set keyed on the ordinal, so the latest edit wins:
+        # only the latest edit is take-back-able, mirroring the store's
+        # _capture_edit_snapshot rule.
+        self._pre_edit: dict[int, LogEntry] = {}
         self._next_ordinal = 0
         self._toast: LogToast | None = None
         self._pointer_ordinal: int | None = None
@@ -229,6 +293,24 @@ class DiarySeamHarness:
                 del self._ordinals[i]
                 return True
         return False  # the pointed entry was already deleted
+
+    def _restore(self, target: LogEntry) -> bool:
+        # The edit-undo's remove: restore the pre-edit entry under the same
+        # ordinal instead of dropping it. The snapshot is consumed by the tap
+        # (pop before the membership check), mirroring the store's
+        # undo_last_edit. Returns False when there is no snapshot, or when the
+        # edited entry was already deleted -- never resurrect.
+        ordinal = self._ordinal_by_id.get(id(target))
+        if ordinal is None:
+            return False
+        snapshot = self._pre_edit.pop(ordinal, None)
+        if snapshot is None:
+            return False
+        for i, entry_ordinal in enumerate(self._ordinals):
+            if entry_ordinal == ordinal:
+                self._log[i] = snapshot
+                return True
+        return False  # the edited entry was already deleted: never resurrect
 
     def log(self, day: str, meal: str, kcal: float, note: str | None = None) -> bool:
         entry = LogEntry(day=day, meal=meal, kcal=kcal, note=note)
@@ -267,13 +349,38 @@ class DiarySeamHarness:
                     return True
             return False
 
+        draft = LogEntry(day=day, meal=meal, kcal=kcal, note=note)
         sheet = EditSheet(
             entry=entry,
-            draft=LogEntry(day=day, meal=meal, kcal=kcal, note=note),
+            draft=draft,
             save=save_handler_for(save=upsert),
             delete=delete_handler_for(entry, remove=self._remove),
         )
-        return sheet.save_edits()
+        saved = sheet.save_edits()
+        if not saved:
+            return False
+        # The edit-undo snapshot: the entry as it was BEFORE this save, keyed
+        # on the ordinal and pop-then-set, so the latest edit wins. A save that
+        # changes nothing has nothing new to take back, so the pending snapshot
+        # stays where it is: tapping Save twice with the same draft is one
+        # write, not two -- the double-tap invariant's undo landing point does
+        # not move either.
+        if draft != entry:
+            self._pre_edit.pop(ordinal, None)
+            self._pre_edit[ordinal] = entry
+        # The Saved toast replaces the previous one (one toast slot: the latest
+        # mutation's toast wins, as in the host). Its undo tap restores the
+        # pre-edit entry instead of dropping it, and the pointer moves to this
+        # edit's ordinal so undoable() agrees with the reference.
+        self._pointer_ordinal = ordinal
+        edited = sheet.edited_entry()
+        self._toast = LogToast.after_log(
+            EDIT_SAVED_SUMMARY,
+            entry=edited,
+            undo=undo_handler_for(edited, remove=self._restore),
+            now=self._now,
+        )
+        return True
 
     def undo(self) -> bool:
         if self._toast is None:

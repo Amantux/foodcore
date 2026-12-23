@@ -12,6 +12,14 @@ def test_edit_singular_entry():
     assert describe_outcome("edit", remaining=1) == "Entry edited. 1 entry today."
 
 
+def test_edit_undone_singular_entry():
+    assert describe_outcome("edit-undone", remaining=1) == "Edit undone. 1 entry today."
+
+
+def test_edit_undone_plural_entries():
+    assert describe_outcome("edit-undone", remaining=3) == "Edit undone. 3 entries today."
+
+
 def test_undo_counts_the_entries_left():
     assert describe_outcome("undo", remaining=4) == "Last entry undone. 4 entries today."
 

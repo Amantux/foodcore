@@ -85,8 +85,10 @@ from .contract import (
     ENTRY_CONTRACT_VERSION,
     ENTRY_CONTRACT_VERSIONS,
     PROVENANCE_VOCABULARY,
+    SNAPSHOT_VERSION,
     Entry,
     EntryContractError,
+    UndoSnapshot,
     UnknownEntryVersion,
     is_supported_entry_version,
     validate_entry,
@@ -94,6 +96,7 @@ from .contract import (
 from .persistence import (
     Entry as StoredEntry,
     delete_entry,
+    get_entry,
     init,
     list_recent as _list_recent,
     purge,
@@ -112,14 +115,23 @@ class DiaryStore:
     """The one store for the household food diary.
 
     Owns one diary database (a SQLite file the host app points at, or an
-    in-memory one for tests) and exposes the five operations the diary is built
-    from: upsert, undo, export, purge and list.
+    in-memory one for tests) and exposes the six operations the diary is built
+    from: upsert, undo, undo-last-edit, export, purge and list.
     """
 
     def __init__(self, path: str | os.PathLike[str] | None = None) -> None:
         self.path = path
         self._conn = init(path)
         self._contract_version = self._resolve_contract_version()
+        #: Device-local undo snapshots of edits, keyed by entry id — the
+        #: snapshot pattern :attr:`EntryStore._snapshots` sets, on the
+        #: versioned facade. Ephemeral and in-memory only: never persisted,
+        #: never written to the database file, never exported, and never
+        #: handed to the sync store. The ``to_dict()``/``from_dict()``
+        #: round-trip through the :class:`UndoSnapshot` envelope is the
+        #: version gate on reading a snapshot back, not a persistence step —
+        #: a fresh store on the same file has no snapshots.
+        self._edit_snapshots: dict[int, dict[str, Any]] = {}
 
     def _resolve_contract_version(self) -> int:
         """The entry-contract version axis this store validates against.
@@ -173,6 +185,15 @@ class DiaryStore:
                 f"entry contract version {self._contract_version} this store validates "
                 f"against"
             )
+        entry_id = validated["id"]
+        if entry_id is not None:
+            # The EDIT path: this write overwrites a row that already exists,
+            # so the row as it is NOW is the state one tap of undo has to be
+            # able to take back. The check lands before the write; a create —
+            # no id, or an id that names no row — captures nothing.
+            previous = get_entry(self._conn, entry_id)
+            if previous is not None:
+                self._capture_edit_snapshot(previous)
         stored = StoredEntry(
             id=validated["id"],
             food_key=validated["payload"]["food_key"],
@@ -183,6 +204,30 @@ class DiaryStore:
             provenance=Provenance(**validated["provenance"]),
         )
         return _upsert_entry(self._conn, stored)
+
+    def _capture_edit_snapshot(self, previous: StoredEntry) -> None:
+        """Take the device-local undo snapshot of the row an edit overwrites.
+
+        The snapshot is the pre-edit row in the :class:`UndoSnapshot` envelope:
+        the row's own serialised form under the envelope's versioned
+        ``entry``. Two adjustments make the payload readable back through the
+        envelope's contract view, which is what gates it: the row's full
+        provenance record travels under ``provenance_record`` (the envelope's
+        ``provenance`` key belongs to the closed-vocabulary view), and
+        ``updated_at`` is stamped from the row's single ``created_at`` because
+        the contract view requires both timestamps.
+
+        Pop-then-set: the latest snapshot per id wins, and the dict's order is
+        the recency of edits, so the last key is the most recent edit.
+        """
+        entry_data = previous.to_dict()
+        record = entry_data.pop("provenance", None)
+        entry_data["updated_at"] = entry_data["created_at"]
+        if record is not None:
+            entry_data["provenance_record"] = record
+        snapshot = {"version": SNAPSHOT_VERSION, "entry": entry_data}
+        self._edit_snapshots.pop(int(previous.id), None)
+        self._edit_snapshots[int(previous.id)] = snapshot
 
     def undo_last(self) -> StoredEntry | None:
         """Revert the most recent entry.
@@ -196,11 +241,61 @@ class DiaryStore:
             return None
         reverted = recent[0]
         delete_entry(self._conn, reverted.id)
+        # The log undo removes the row for good, so its edit snapshot goes with
+        # it: a later undo_last_edit must never resurrect a deleted row.
+        self._edit_snapshots.pop(reverted.id, None)
         return reverted
+
+    def undo_last_edit(self) -> StoredEntry | None:
+        """Revert the most recent EDIT: restore an entry to the state it was in
+        before it was overwritten.
+
+        :meth:`undo_last` reverts the newest entry that was WRITTEN; this
+        reverts the newest entry that was EDITED — the one whose pre-edit state
+        the most recent pending snapshot holds. One tap of undo after an edit
+        save puts the entry's previous food/measure/grams back under the same
+        id.
+
+        The snapshot is popped before it is read, and read through the
+        envelope's existing gate (:meth:`UndoSnapshot.from_dict`): a snapshot
+        with no schema version or an unknown one raises that gate's
+        ``ValueError``, the entry is left untouched, and the malformed snapshot
+        is discarded with it, so one bad snapshot can never poison the undo
+        after it. The entry must still exist under the same id — undo never
+        inserts, and a snapshot whose row is gone is discarded with a ``None``
+        return rather than resurrecting the row. The restored entry carries the
+        snapshot's own provenance: an entry's provenance is its own, never
+        re-stamped by the write that undoes an edit of it.
+
+        Returns:
+            The restored entry, or ``None`` when no edit snapshot is pending
+            or the snapshot's row no longer exists.
+        """
+        if not self._edit_snapshots:
+            return None
+        entry_id, snapshot = self._edit_snapshots.popitem()
+        # The version gate: the EXISTING refusal rules — a missing or unknown
+        # schema version raises the contract's ValueError. The snapshot is
+        # already popped, so a refused one is discarded, not retried.
+        UndoSnapshot.from_dict(snapshot)
+        previous = get_entry(self._conn, entry_id)
+        if previous is None:
+            # The row is gone: discard the snapshot. Undo never inserts — the
+            # upsert path would fall back to INSERT and mint a new id.
+            return None
+        entry_data = dict(snapshot["entry"])
+        record = entry_data.pop("provenance_record", None)
+        if record is not None:
+            entry_data["provenance"] = record
+        restored = StoredEntry.from_dict(entry_data)
+        return _upsert_entry(self._conn, restored)
 
     def purge_all(self) -> int:
         """Delete every diary entry. Returns how many were deleted."""
-        return int(purge(self._conn, None))
+        deleted = int(purge(self._conn, None))
+        # Every pending edit snapshot goes with the rows it describes.
+        self._edit_snapshots.clear()
+        return deleted
 
     # ------------------------------------------------------------------
     # reads

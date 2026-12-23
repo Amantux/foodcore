@@ -27,6 +27,17 @@ documented in the PR before merge.
   - **How to check:** after undo or re-log, focus is back on the originating
       quick-action button.
 
+- [ ] **The edit-undo outcome is announced, and focus returns to the edit
+      control.** After the one tap of Undo on the edit-save "Saved" toast
+      (idea 403), the outcome — one plain sentence like
+      `Edit undone. 1 entry today.`, free of machine artifacts (idea 316) —
+      is announced in a live region (`role="status"` / `aria-live="polite"`),
+      and focus returns to the edited entry's **edit** control: never to the
+      toast, never to the live region itself.
+  - **How to check:** tap Undo on the edit-save toast and confirm the outcome
+      sentence renders in a live region and focus lands on the entry's edit
+      control (`tests/test_diary.py` pins both).
+
 - [ ] **No state is signalled by colour alone** — icon + text.
   - **How to check:** added / changed / removed states show icon + text, not
       colour alone.

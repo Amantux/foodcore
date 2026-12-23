@@ -26,11 +26,13 @@ is the process gate: a green CI run says nothing about it.
 
 ## Gate (a) — Manual diary works end-to-end
 
-The diary's manual flow — log, edit, undo — works end-to-end on a real device.
+The diary's manual flow — log, edit, undo, and the edit's own undo — works
+end-to-end on a real device.
 
 - **Verification method:** the owner manually logs, edits, and undoes a diary
-  entry and confirms it round-trips (log → edit → undo leaves the diary in the
-  expected state).
+  entry, then edits again and undoes that edit, and confirms both round-trips
+  (log → edit → undo, and edit → undo — the edit's undo restoring the
+  pre-edit entry under the same id — leave the diary in the expected state).
 
 ## Gate (b) — Undo / re-log invariant tests pass
 
