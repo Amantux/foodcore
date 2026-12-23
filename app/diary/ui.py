@@ -89,6 +89,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 # SQLite tables (the slot upsert and the last-used roll). ``.store`` — this
 # package's own store — is the provenance-stamped entry seam, a different layer.
 from ..store import add_entry, record_use
+from .resolver import LoggedFood, resolve_logged_food
 
 __all__ = [
     # the post-log toast and the inline edit sheet
@@ -392,11 +393,22 @@ class LogAgainChip:
     one-tap write lands on. A slot with no entry is the search-first add
     affordance: the host opens the add sheet with a search field instead of
     logging a known entry.
+
+    ``food_key``/``measure``/``quantity``/``qualifier``/``size`` are the
+    resolution inputs the one-tap write re-resolves against the host's dataset.
+    ``kcal`` is display-only history from the last-used roll: the write never
+    copies it back, so a re-log recomputes from the dataset or lands as an
+    honest unknown instead of inheriting the previous entry's number.
     """
 
     entry: str | None
     meal: str | None = None
     kcal: float | None = None
+    food_key: str | None = None
+    measure: str | None = None
+    quantity: float | None = None
+    qualifier: str | None = None
+    size: str | None = None
 
     @property
     def is_add(self) -> bool:
@@ -444,24 +456,59 @@ class LogAgainRow:
         return self.chips[index]
 
 
+def _resolve_chip_kcal(dataset: Any | None, chip: LogAgainChip) -> float | None:
+    """The resolver's calories for a tapped chip, or an honest unknown.
+
+    ``None`` means unresolved -- no dataset was handed in, or the food does not
+    resolve -- and the caller writes ``NULL``. The chip's stored ``kcal`` is
+    deliberately never consulted: a re-log recomputes from the dataset or
+    records that it could not, and never inherits the previous entry's number.
+    """
+    if dataset is None or chip.entry is None:
+        return None
+    amounts, _unresolved = resolve_logged_food(
+        dataset,
+        LoggedFood(
+            food_key=chip.food_key or "",
+            name=chip.entry,
+            measure=chip.measure or "",
+            quantity=chip.quantity if chip.quantity is not None else 0.0,
+            qualifier=chip.qualifier,
+            size=chip.size,
+        ),
+    )
+    calories = amounts.get("calories")
+    return float(calories.value) if calories is not None else None
+
+
 def log_again_write(
     conn: sqlite3.Connection,
     user_id: str,
     row: LogAgainRow,
     chip: LogAgainChip,
+    *,
+    dataset: Any | None = None,
 ) -> bool:
     """One-tap write for a tapped chip, through the store's single writer path.
 
-    The write lands on ``row.today`` with the chip's own meal-time and quantity,
-    via :func:`foodcore.store.add_entry` -- the upsert on the log slot -- and bumps
+    The write lands on ``row.today`` with the chip's own meal-time, via
+    :func:`foodcore.store.add_entry` -- the upsert on the log slot -- and bumps
     the last-used roll. Returns ``True`` when an entry was written, ``False`` when
     the slot is the search-first add affordance, in which case the host opens the
     add sheet with a search field instead of logging.
+
+    The written quantity is recomputed, never inherited: when the host handed in
+    a ``dataset``, the chip's food is re-resolved through
+    :func:`foodcore.diary.resolver.resolve_logged_food` and the resolver's
+    calories are written. Without a dataset -- or when the food does not resolve
+    -- the entry lands with an honest unknown (``NULL`` kcal), never the chip's
+    stale kcal, never a guess, never a zero.
     """
-    if chip.is_add or chip.entry is None or chip.meal is None or chip.kcal is None:
+    if chip.is_add or chip.entry is None or chip.meal is None:
         return False
-    add_entry(conn, user_id, row.today, chip.meal, chip.entry, chip.kcal, "")
-    record_use(conn, user_id, chip.entry, chip.meal, chip.kcal)
+    kcal = _resolve_chip_kcal(dataset, chip)
+    add_entry(conn, user_id, row.today, chip.meal, chip.entry, kcal, "")
+    record_use(conn, user_id, chip.entry, chip.meal, kcal)
     return True
 
 
@@ -474,6 +521,7 @@ def logged_after_write(
     undo: UndoHandler | None = None,
     window_seconds: int = TOAST_WINDOW_SECONDS,
     now: datetime | None = None,
+    dataset: Any | None = None,
 ) -> LogToast | None:
     """One-tap log that ends in the 'Logged' confirmation for today's slot.
 
@@ -484,7 +532,7 @@ def logged_after_write(
     the slot was the search-first add affordance, so no entry was written and there
     is nothing logged to confirm.
     """
-    if not log_again_write(conn, user_id, row, chip) or chip.entry is None:
+    if not log_again_write(conn, user_id, row, chip, dataset=dataset) or chip.entry is None:
         return None
     return LogToast.after_log(
         f"Logged: {chip.entry}",

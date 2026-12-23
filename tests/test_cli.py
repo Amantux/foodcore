@@ -315,6 +315,22 @@ def test_diary_add_edit_delete_cycle_on_a_temp_db(tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_diary_add_resolves_the_food_against_a_dataset(dataset, tmp_path, capsys):
+    """Without --kcal the entry's quantity is computed from the dataset, not typed."""
+    db = diary_db(tmp_path)
+    assert main(["diary", "add", "lemon juice", "--dataset", dataset.path,
+                 "--measure", "cup", "--quantity", "1", "--db", db]) == 0
+    # 1 cup = 244 g; 22 kcal per 100 g — the resolver's number, not a hand-built one.
+    assert diary_store.get_entry(1, db=db)["kcal"] == pytest.approx(244 * 22 / 100)
+
+
+def test_diary_add_without_a_dataset_stays_an_honest_unknown(tmp_path, capsys):
+    """No dataset and no measurement: the entry lands unresolved, never a zero."""
+    db = diary_db(tmp_path)
+    assert main(["diary", "add", "lemon juice", "--db", db]) == 0
+    assert diary_store.get_entry(1, db=db)["kcal"] is None
+
+
 def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):
     db = diary_db(tmp_path)
     assert main(["diary", "import", DIARY_FIXTURE, "--db", db]) == 0

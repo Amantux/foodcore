@@ -54,6 +54,7 @@ from .db import (
     list_entries,
     update_entry,
 )
+from .resolver import LoggedFood, resolve_logged_food
 from .seam import (
     ALLOWED_PROVENANCES,
     DIARY_SCHEMA,
@@ -125,6 +126,10 @@ __all__ = [
     "init_db",
     "list_entries",
     "update_entry",
+    # the resolver: the pure dataset join that turns a logged food into honest
+    # amounts, or an explicit unresolved — never a guessed value, never a zero
+    "LoggedFood",
+    "resolve_logged_food",
     # the SQLite storage seam: the diary table, its provenance CHECK, and the
     # write paths that assign provenance themselves and refuse a claimed one
     "ALLOWED_PROVENANCES",

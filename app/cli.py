@@ -21,7 +21,17 @@ import sqlite3
 import sys
 
 from .datasets import DatasetError, build_dataset, load_dataset
-from .diary import add_entry, day_totals, delete_entry, import_csv, init_db, list_entries, update_entry
+from .diary import (
+    LoggedFood,
+    add_entry,
+    day_totals,
+    delete_entry,
+    import_csv,
+    init_db,
+    list_entries,
+    resolve_logged_food,
+    update_entry,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,7 +86,15 @@ def main(argv: list[str] | None = None) -> int:
                            help="meal slot or standalone food (default: food)")
     diary_add.add_argument("--note", default=None, help="free text")
     diary_add.add_argument("--kcal", type=float, default=None,
-                           help="kcal for the eating occasion; omit when unmeasured")
+                           help="measured kcal for the eating occasion; omit when "
+                               "unmeasured — the food is then resolved against "
+                               "--dataset, or logged with an honest unknown")
+    diary_add.add_argument("--dataset", default=None,
+                           help="reference dataset file to resolve the food against")
+    diary_add.add_argument("--measure", default=None,
+                           help="household measure for --quantity, e.g. cup")
+    diary_add.add_argument("--quantity", type=float, default=None,
+                           help="how many measures were eaten")
     diary_add.add_argument("--tags", default=None, help="comma-separated tags")
     diary_add.add_argument("--when", default=None,
                             help="ISO datetime of the meal (default: now)")
@@ -227,17 +245,33 @@ def _diary_list(args) -> int:
 def _diary_add(args) -> int:
     try:
         init_db(db=args.db)
+        kcal = args.kcal
+        if kcal is None and args.dataset is not None:
+            # No measurement given: compute the quantity from the dataset
+            # instead of accepting a hand-built number. Unresolvable means an
+            # honest unknown (NULL), never a guess or a zero.
+            dataset = load_dataset(args.dataset)
+            amounts, _unresolved = resolve_logged_food(
+                dataset,
+                LoggedFood(
+                    name=args.title,
+                    measure=args.measure or "",
+                    quantity=args.quantity if args.quantity is not None else 0.0,
+                ),
+            )
+            calories = amounts.get("calories")
+            kcal = float(calories.value) if calories is not None else None
         entry_id = add_entry(
             when=args.when or datetime.datetime.now().isoformat(timespec="seconds"),
             title=args.title,
             kind=args.kind,
             note=args.note,
-            kcal=args.kcal,
+            kcal=kcal,
             tags=args.tags,
             source="manual",
             db=args.db,
         )
-    except (ValueError, sqlite3.Error) as exc:
+    except (DatasetError, ValueError, sqlite3.Error) as exc:
         print(f"foodcore: {exc}", file=sys.stderr)
         return 1
     print(f"added entry {entry_id}")

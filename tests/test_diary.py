@@ -45,6 +45,7 @@ from foodcore.diary import (
     DiaryProvenanceError,
     EditSheet,
     EntryStore,
+    LogAgainChip,
     LogAgainRow,
     LogEntry,
     LogToast,
@@ -812,7 +813,41 @@ def test_one_tap_write_writes_todays_entry_through_the_upsert_path(tmp_path) -> 
 
     rows = get_entries(conn, USER, date=TODAY, meal="lunch")
     assert len(rows) == 1  # the re-log replaced the slot rather than duplicating
-    assert rows[0]["kcal"] == 450.0
+    # No dataset was handed in, so the re-log lands as an honest unknown —
+    # never the roll's stale 450.0, never a zero.
+    assert rows[0]["kcal"] is None
+
+
+def test_one_tap_relog_recomputes_the_quantity_from_the_dataset(tmp_path, dataset) -> None:
+    """The re-log recomputes from the dataset — the roll's kcal is never copied back."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    record_use(conn, USER, "Lemon juice, raw", "lunch", 999.0, at="2026-01-01T12:00:00")
+
+    chip = LogAgainChip(
+        entry="Lemon juice, raw", meal="lunch", kcal=999.0,
+        food_key="usda:167747", measure="cup", quantity=1,
+    )
+    row = LogAgainRow(chips=[chip], today=TODAY)
+
+    assert log_again_write(conn, USER, row, chip, dataset=dataset) is True
+    rows = get_entries(conn, USER, date=TODAY, meal="lunch")
+    # 1 cup = 244 g; 22 kcal per 100 g — computed from the dataset, not the roll's 999.0.
+    assert rows[0]["kcal"] == pytest.approx(244 * 22 / 100)
+    assert get_top_used(conn, USER)[0]["kcal"] == pytest.approx(244 * 22 / 100)
+
+
+def test_one_tap_relog_without_a_dataset_stays_an_honest_unknown(tmp_path) -> None:
+    """No dataset handed in: the re-log lands unresolved, never a guess or a copy."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    chip = LogAgainChip(
+        entry="Lemon juice, raw", meal="lunch", kcal=999.0,
+        food_key="usda:167747", measure="cup", quantity=1,
+    )
+    row = LogAgainRow(chips=[chip], today=TODAY)
+
+    assert log_again_write(conn, USER, row, chip) is True
+    rows = get_entries(conn, USER, date=TODAY, meal="lunch")
+    assert rows[0]["kcal"] is None
 
 
 def test_one_tap_write_bumps_the_last_used_roll(tmp_path) -> None:
@@ -864,7 +899,9 @@ def test_the_one_tap_write_covers_the_slot_so_the_confirmation_fires(tmp_path) -
     rows = get_entries(conn, USER, date=TODAY, meal="lunch")
     assert len(rows) == 1
     assert rows[0]["entry"] == "2 eggs + toast"
-    assert rows[0]["kcal"] == 450.0
+    # No dataset: the confirmation still fires, and the slot's quantity is an
+    # honest unknown rather than the roll's stale number.
+    assert rows[0]["kcal"] is None
 
     toast = logged_after_write(conn, USER, row, row.chip_at(0), now=_NOW)
     assert isinstance(toast, LogToast)
