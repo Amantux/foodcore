@@ -47,21 +47,50 @@ def _meal_line(meal: str, meal_total: MealTotal) -> str:
     return f"  {meal}: " + "; ".join(parts)
 
 
-def render_summary_card(total: DailyTotal) -> str:
+def _goal_lines(total: DailyTotal, goal: int) -> list[str]:
+    """The goal block: the stored goal and the day's standing against it.
+
+    The standing line is shown only when the day's calories can be read: a day
+    at or under the goal shows what is left, a day over it shows how far over,
+    and an empty day shows the whole goal as remaining. A day the total could
+    not resolve -- entries present but calories unresolvable -- gets only the
+    ``goal:`` line: the card never invents a figure it cannot compute.
+    """
+    lines = [f"goal: {goal}"]
+    eaten = total.totals["calories"].value
+    if eaten is None:
+        if total.entry_count == 0:
+            lines.append(f"remaining: {goal:g}")
+        return lines
+    if eaten <= goal:
+        lines.append(f"remaining: {goal - eaten:g}")
+    else:
+        lines.append(f"over by {eaten - goal:g}")
+    return lines
+
+
+def render_summary_card(total: DailyTotal, goal: int | None = None) -> str:
     """Render one day's :class:`DailyTotal` into the summary card block.
 
     Pure: ``total`` is the daily total the diary read path produced for the day
     (see :func:`foodcore.store.daily_total`), and the card is its printed shape.
     A day the total could not resolve -- an empty day, or one holding an unknown
     entry -- renders the key nutrients as ``unknown`` rather than a number.
+
+    ``goal`` is the host's stored daily calorie goal, when one is supplied. The
+    card then shows the goal and the day's standing against it between the
+    ``unresolved:`` line and the nutrients; without a goal the card is exactly
+    the shape it has always been.
     """
     lines = [
         f"summary: {total.date}",
         f"entries: {total.entry_count}",
         f"unresolved: {total.unresolved_count}",
-        "",
-        *_nutrient_lines(total.totals),
     ]
+    if goal is not None:
+        lines.extend(_goal_lines(total, goal))
+    lines.append("")
+    lines.extend(_nutrient_lines(total.totals))
     if total.meals:
         lines.append("")
         lines.append("per meal:")

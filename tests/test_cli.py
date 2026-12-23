@@ -419,3 +419,67 @@ def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):
     assert "2026-11-27" in out
     assert "Herbal tea" in out
     assert "total: 0" in out
+
+
+# --- the diary goal --------------------------------------------------------
+
+def goal_db(tmp_path) -> str:
+    """A throwaway goal store file — the goal's own store, never the diary's."""
+    return str(tmp_path / "goals.db")
+
+
+def test_diary_goal_with_nothing_stored_says_no_goal_set(tmp_path, capsys):
+    db = goal_db(tmp_path)
+
+    assert main(["diary", "goal", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == "no goal set"
+
+
+def test_diary_goal_set_then_read_back_through_a_fresh_connection(tmp_path, capsys):
+    db = goal_db(tmp_path)
+
+    assert main(["diary", "goal", "2000", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == "goal: 2000"
+
+    # A second invocation opens a fresh connection, so reading the goal back
+    # proves it landed in the file and not just in the first process.
+    assert main(["diary", "goal", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == "goal: 2000"
+
+
+def test_diary_goal_rejects_a_value_that_is_not_a_number(tmp_path, capsys):
+    db = goal_db(tmp_path)
+
+    assert main(["diary", "goal", "abc", "--db", db]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("foodcore:")
+    assert "whole number" in err
+
+    # The rejected value wrote nothing: the next read still reports no goal.
+    assert main(["diary", "goal", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == "no goal set"
+
+
+def test_diary_goal_rejects_zero_and_negative_values_without_writing(tmp_path, capsys):
+    db = goal_db(tmp_path)
+
+    for bad in ("0", "-5"):
+        assert main(["diary", "goal", bad, "--db", db]) == 1
+        err = capsys.readouterr().err
+        assert err.startswith("foodcore:")
+        assert "greater than zero" in err
+
+    assert main(["diary", "goal", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == "no goal set"
+
+
+def test_diary_goal_setting_again_replaces_the_old_goal(tmp_path, capsys):
+    db = goal_db(tmp_path)
+
+    assert main(["diary", "goal", "2000", "--db", db]) == 0
+    capsys.readouterr()  # the first set reported the goal it wrote
+    assert main(["diary", "goal", "1800", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == "goal: 1800"
+
+    assert main(["diary", "goal", "--db", db]) == 0
+    assert capsys.readouterr().out.strip() == "goal: 1800"

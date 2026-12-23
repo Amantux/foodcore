@@ -17,9 +17,11 @@ from foodcore.store import (
     daily_total,
     entries_for,
     get_entries,
+    get_goal,
     get_top_used,
     init_db,
     record_use,
+    set_goal,
 )
 
 # --- the read path: one ISO-8601 day of entries, and the honest daily total ---
@@ -466,3 +468,81 @@ def test_the_slot_write_is_scoped_to_one_user(tmp_path):
 
     assert len(get_entries(conn, "user-a", date="2026-01-01", meal="lunch")) == 1
     assert len(get_entries(conn, "user-b", date="2026-01-01", meal="lunch")) == 1
+
+
+# --- the daily goal: one row per user, a setting and not a derived fact ---
+
+
+def test_a_goal_set_with_set_goal_comes_back_from_get_goal(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    set_goal(conn, USER, 2000)
+
+    assert get_goal(conn, USER) == 2000
+
+
+def test_get_goal_returns_none_until_a_goal_is_set(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+
+    assert get_goal(conn, USER) is None
+
+
+def test_setting_a_goal_twice_keeps_one_row_with_the_latest_value(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    set_goal(conn, USER, 2000)
+    set_goal(conn, USER, 1800)
+
+    assert get_goal(conn, USER) == 1800
+    rows = conn.execute(
+        "SELECT user_id FROM goals WHERE user_id = ?", (USER,)
+    ).fetchall()
+    assert len(rows) == 1
+
+
+def test_the_goal_is_scoped_to_one_user(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    set_goal(conn, "user-a", 2000)
+    set_goal(conn, "user-b", 1500)
+
+    assert get_goal(conn, "user-a") == 2000
+    assert get_goal(conn, "user-b") == 1500
+    assert get_goal(conn, "user-c") is None
+
+
+def test_the_schema_refuses_a_non_positive_goal(tmp_path):
+    """The CHECK constraint is the hard boundary: zero and below are refused."""
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+    for bad in (0, -1):
+        with pytest.raises(sqlite3.IntegrityError):
+            set_goal(conn, USER, bad)
+    # A refused goal is not a half-written one.
+    assert get_goal(conn, USER) is None
+
+
+def test_init_db_creates_an_empty_goals_table_on_a_fresh_database(tmp_path):
+    conn = init_db(str(tmp_path / "diary.sqlite"))
+
+    assert conn.execute("SELECT COUNT(*) FROM goals").fetchone()[0] == 0
+
+
+def test_an_existing_database_gains_the_goals_table_with_its_rows_untouched(tmp_path):
+    """A diary written before goals existed: the table is added, the rows stay."""
+    path = str(tmp_path / "diary.sqlite")
+    conn = init_db(path)
+    # The shape a database predating the goals table has: entries and last_used
+    # with rows, and no goals table.
+    conn.execute("DROP TABLE goals")
+    conn.commit()
+    add_entry(conn, USER, "2026-01-01", "lunch", "2 eggs + toast", 300, "mom cooked")
+    record_use(conn, USER, "2 eggs + toast", "breakfast", 350, at="2026-01-01T08:00:00")
+    conn.close()
+
+    conn = init_db(path)
+    rows = get_entries(conn, USER, date="2026-01-01", meal="lunch")
+    assert [row["entry"] for row in rows] == ["2 eggs + toast"]
+    top = get_top_used(conn, USER)
+    assert [row["entry"] for row in top] == ["2 eggs + toast"]
+    assert top[0]["use_count"] == 1
+
+    assert get_goal(conn, USER) is None
+    set_goal(conn, USER, 2000)
+    assert get_goal(conn, USER) == 2000
