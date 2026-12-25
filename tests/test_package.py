@@ -250,3 +250,66 @@ def test_the_declared_version_matches_the_build_metadata():
     # checkout there is no metadata, and the sentinel says so rather than
     # inventing a number.
     assert foodcore.__version__ in (declared, "0.0.0+source")
+
+
+#: Every module FoodCore is made of. This list is the point of the test below,
+#: not a convenience for it.
+#:
+#: FoodCore is a REFERENCE ENGINE: what a food weighs, what it contains, what
+#: it must be declared as, and where each of those facts came from. Units,
+#: conversion, datasets and their sources, nutrition arithmetic, allergen and
+#: dietary screening, provenance — and nothing a host app would call a
+#: feature. It has two hosts (Edibl, myMeal) and has to stay installable into
+#: both with zero dependencies.
+#:
+#: It once grew a whole product in here — a food diary with its own store,
+#: importer, export tokens and UI contracts, 18 modules — one reasonable PR at
+#: a time, each green. Nothing ever asked "does this belong in the engine?",
+#: so this does. Adding a module means adding it to this list, and adding it
+#: to this list means you have decided it is reference-engine work. If it is
+#: something a user does rather than something a food is, it belongs in a
+#: host app, or in its own package that depends on this one.
+ENGINE_MODULES = {
+    "__init__.py",
+    "allergens.py",
+    "cli.py",
+    "convert.py",
+    "datasets.py",
+    "dietary.py",
+    "nutrition.py",
+    "provenance.py",
+    "registry.py",
+    "units.py",
+    "data/__init__.py",
+    "rules/__init__.py",
+    "rules/allergens_v1.py",
+    "rules/dietary_v1.py",
+    "rules/household_v1.py",
+    "rules/rulesets.py",
+    "rules/text_v1.py",
+    "sources/__init__.py",
+    "sources/usda.py",
+}
+
+
+def test_the_engine_is_exactly_these_modules():
+    """A new module under ``app/`` fails here until it is added on purpose.
+
+    Mutation-checked 2026-12-25: an empty ``app/diary/__init__.py`` or
+    ``app/store.py`` turns this red, and removing it turns it green again.
+    """
+    on_disk = {p.relative_to(PKG_DIR).as_posix() for p in _module_files()}
+
+    unexpected = sorted(on_disk - ENGINE_MODULES)
+    assert not unexpected, (
+        f"new module(s) under app/: {unexpected}. FoodCore is a reference "
+        "engine (units, conversion, datasets, nutrition, allergen and dietary "
+        "screening, provenance). If this is engine work, add it to "
+        "ENGINE_MODULES in tests/test_package.py; if it is a feature, it "
+        "belongs in a host app or its own package."
+    )
+    gone = sorted(ENGINE_MODULES - on_disk)
+    assert not gone, (
+        f"module(s) listed in ENGINE_MODULES no longer exist: {gone}. "
+        "Remove them from the list in the same change."
+    )
