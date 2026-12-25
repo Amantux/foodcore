@@ -361,6 +361,20 @@ occurrence — longest first, so no overlapping tail survives — with the stabl
 message are already free of bearer material; the store file is the host's own
 to keep.
 
+`redact_secrets` also scrubs token-shaped values it was **not** given: after
+the literal pass it matches anything carrying the token format documented in
+`app/tokens.py` — the single source of truth for the shape — and replaces it
+with the one-way fingerprint the receipts carry (`token_fingerprint` of the
+decoded nonce), so an unlisted token still cannot reach a log and a log-side
+fingerprint lines up with the receipt's `token_ids`. A token-shaped value
+that survives the passes raises instead of being returned: the scrubber errs
+toward losing the line rather than leaking the token.
+
+Provenance applies the same shape at the stamp seam: a credential-shaped
+`source_id`, `retrieved`, or `version` is refused outright — provenance is
+persisted and exported, so it names tokens only by `token_fingerprint`,
+never by value.
+
 ## The diary
 
 The household food diary (`app/diary/`) is the user's own log of what was eaten,

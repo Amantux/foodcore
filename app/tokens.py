@@ -50,6 +50,7 @@ import re
 
 __all__ = [
     "CLOCK_TOLERANCE_SECONDS",
+    "TOKEN_SHAPE",
     "OK",
     "EXPIRED",
     "INVALID",
@@ -165,6 +166,44 @@ def _require_clock(now: object) -> int | float:
         # expiry check — which is precisely a silent-accept path.
         raise ExportTokenError("now must be finite")
     return now
+
+
+#: The token format :func:`issue` emits, compiled once: three non-empty
+#: base64url segments — nonce, expiry, MAC — separated by dots, matched only
+#: at base64url word boundaries. This is the SINGLE SOURCE OF TRUTH for the
+#: shape: :mod:`foodcore.redact` scrubs with it, and any seam that must
+#: refuse credential-shaped material imports it rather than defining a second
+#: regex.
+#:
+#: The per-segment minima are derived from what :func:`issue` actually emits,
+#: so no token the documented issuance path mints can be shorter than this
+#: and no ordinary text is long enough to reach it:
+#:
+#: * nonce segment >= 22 chars — nonces come from ``secrets.token_urlsafe``
+#:   (the source :func:`issue` names), a 22-char string whose base64url
+#:   segment is 30 chars; the floor is the nonce's own length, so every
+#:   documented-path token matches with room to spare. A caller-chosen nonce
+#:   shorter than that mints a shorter token — the floor holds rather than
+#:   risk matching prose;
+#: * expiry segment >= 8 chars — :func:`issue` base64url-encodes canonical
+#:   decimal Unix seconds; a realistic clock (10 digits) encodes to 14, so 8
+#:   is a conservative floor below anything a live token carries;
+#: * MAC segment >= 43 chars — a 32-byte HMAC-SHA256 digest is exactly 43
+#:   base64url chars once padding is stripped; the floor catches the digest
+#:   and anything glued behind it.
+#:
+#: Together the minima imply a total of at least 75 chars (22 + 1 + 8 + 1 +
+#: 43), which is what keeps "1.2.3"-style versions, short dotted identifiers,
+#: and prose out: no run of ordinary words reaches 22 base64url chars before
+#: the first dot. The lookarounds refuse to match inside a longer base64url
+#: run, so a partial match can never scrub a fragment of something else.
+TOKEN_SHAPE = re.compile(
+    r"(?<![A-Za-z0-9_-])"
+    r"[A-Za-z0-9_-]{22,}"
+    r"\.[A-Za-z0-9_-]{8,}"
+    r"\.[A-Za-z0-9_-]{43,}"
+    r"(?![A-Za-z0-9_-])"
+)
 
 
 def issue(payload_digest: str, expires_at: int, nonce: str, key: bytes) -> str:

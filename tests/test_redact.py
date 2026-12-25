@@ -10,6 +10,10 @@ the calls (idea 73).
 * ``redact_secrets`` actually scrubs: a host log line mentioning a token, a
   digest, and a nonce comes back with the placeholder in their place,
   stably, with no tail of any secret surviving;
+* a token the host did not list is still scrubbed: the shape pass replaces
+  it with the receipt's own one-way fingerprint, leaves versions, short
+  dotted ids, and prose untouched, and refuses the line rather than return
+  a token-shaped survivor;
 * the substitution is longest-first, so a secret that is a substring of
   another cannot leak the remainder;
 * the helper refuses what it cannot honestly process — a redactor that
@@ -26,6 +30,7 @@ the calls (idea 73).
 import hashlib
 import json
 import logging
+import secrets
 
 import pytest
 
@@ -128,6 +133,100 @@ def test_the_helper_refuses_what_it_cannot_honestly_process():
         redact_secrets("text", secrets=[DIGEST, 123])  # secrets must be strings
 
 
+# -- the shape pass: tokens the host did not list ------------------------------------
+
+
+def test_a_token_the_host_did_not_list_is_scrubbed_by_shape(tmp_path):
+    """The gap the shape pass closes: an unlisted token must not pass through.
+
+    The nonce is minted the way the documented issuance path mints it
+    (``secrets.token_urlsafe``), so the test proves the shape matches what
+    real tokens look like — and the replacement must be exactly the
+    fingerprint the delete receipt would carry for that nonce.
+    """
+    store = TokenStore(str(tmp_path / "shape-unlisted.sqlite"))
+    nonce = secrets.token_urlsafe(16)
+    token = store.issue(DIGEST, EXPIRES, nonce, HOST_KEY, now=NOW)
+    line = f"export-token issued: {token}"
+
+    # Nothing is listed: the shape pass runs on its own.
+    redacted = redact_secrets(line, secrets=[])
+
+    assert token not in redacted
+    assert redacted == f"export-token issued: {token_fingerprint(nonce)}"
+
+
+def test_a_listed_secret_keeps_the_placeholder_while_an_unlisted_one_is_fingerprinted(
+    tmp_path,
+):
+    store = TokenStore(str(tmp_path / "shape-mixed.sqlite"))
+    listed_nonce = secrets.token_urlsafe(16)
+    unlisted_nonce = secrets.token_urlsafe(16)
+    listed = store.issue(DIGEST, EXPIRES, listed_nonce, HOST_KEY, now=NOW)
+    unlisted = store.issue(DIGEST, EXPIRES, unlisted_nonce, HOST_KEY, now=NOW)
+    line = f"listed={listed} unlisted={unlisted}"
+
+    redacted = redact_secrets(line, secrets=[listed])
+
+    # The literal pass runs first: a listed secret is still the constant,
+    # and the shape pass fingerprints only what it did not cover.
+    assert redacted == (
+        f"listed={REDACTED} unlisted={token_fingerprint(unlisted_nonce)}"
+    )
+
+
+def test_the_same_token_in_two_lines_yields_the_same_fingerprint(tmp_path):
+    store = TokenStore(str(tmp_path / "shape-stable.sqlite"))
+    nonce = secrets.token_urlsafe(16)
+    token = store.issue(DIGEST, EXPIRES, nonce, HOST_KEY, now=NOW)
+
+    first = redact_secrets(f"first mention: {token}", secrets=[])
+    second = redact_secrets(f"second mention: {token}", secrets=[])
+
+    fingerprint = token_fingerprint(nonce)
+    assert first == f"first mention: {fingerprint}"
+    assert second == f"second mention: {fingerprint}"
+
+
+def test_versions_short_dotted_ids_and_prose_are_unchanged():
+    # The shape pass must never touch ordinary text: the per-segment minima
+    # are derived from what issue() emits, and no run of words reaches them.
+    for text in (
+        "1.2.3",
+        "v1.2.3",
+        "10.0.0.1",
+        "a.b.c",
+        "2026.12.22",
+        "see section 1.2.3 for details",
+        "issued 2 export tokens",
+        "the flour is 1.2 kg per batch, versioned 3.1.4",
+    ):
+        assert redact_secrets(text, secrets=[]) == text
+
+
+def test_a_token_shape_that_survives_scrubbing_raises_instead_of_returning_the_line(
+    monkeypatch,
+):
+    """The fail-closed post-scan: a defective pattern must refuse the line.
+
+    The guard is only reachable when the replacement pass malfunctions — a
+    correct pattern cannot leave a match behind — so the stub stands in for
+    that defect: ``sub`` removes nothing, ``search`` finds a survivor, and
+    the call must raise rather than return the text.
+    """
+
+    class _StubbornShape:
+        def sub(self, repl, text):
+            return text
+
+        def search(self, text):
+            return True
+
+    monkeypatch.setattr("foodcore.redact.TOKEN_SHAPE", _StubbornShape())
+    with pytest.raises(RuntimeError):
+        redact_secrets("a line with a token-shaped value", secrets=[])
+
+
 # -- the end-to-end sweep -------------------------------------------------------
 
 
@@ -184,6 +283,18 @@ def test_nothing_the_export_token_path_emits_carries_a_secret(
         retrieved_at="2026-12-08",
         license="internal",
     )
+    # The stamp seam refuses a raw token outright — and the refusal message
+    # must not echo it either: an error that repeats the secret is itself a
+    # leak. Its message joins the surfaces below like every other refusal.
+    with pytest.raises(ValueError) as refused:
+        record.provenance(
+            source_id=token,
+            method="calculated",
+            version=rule_version("convert"),
+            confidence=1.0,
+        )
+    messages.append(str(refused.value))
+
     provenance = record.provenance(
         source_id=token_fingerprint(NONCE),
         method="calculated",
