@@ -772,6 +772,22 @@ def test_a_long_package_label_still_converts_to_a_volume(dataset):
     assert len(got.provenance.version) <= 128
 
 
+def test_a_package_with_no_label_still_converts_to_a_volume(dataset):
+    """Raised "provenance version is required" on v0.2.4 and since: this one
+    path stamped the label as the version, and an unlabelled package has none.
+    Mutation-checked 2026-12-25 (`or CONVERT_VERSION` removed -> ValueError)."""
+    flour = rec(dataset, FLOUR)
+    per_cup = convert(1, "cup", "g", food=flour, dataset=dataset).value
+
+    got = convert(1, "can", "cup", package=PackageSize(net_g=400),
+                  food=flour, dataset=dataset)
+
+    assert isinstance(got, Resolved)
+    assert got.value == pytest.approx(400.0 / per_cup)
+    assert got.provenance.version == rule_version("convert")
+    assert got.provenance.source_id == "caller-declared"
+
+
 def test_a_package_id_that_fits_is_cited_verbatim():
     assert convert(1, "can", "g", package=PackageSize(
         net_g=400, label="400 g tin")).provenance.source_id == "400 g tin"

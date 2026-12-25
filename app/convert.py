@@ -481,9 +481,15 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
                     f"net weight cannot become {dst}",
                 )
             g_per_ml, _pid, conf = derived
+            # The version slot has carried the package's LABEL here since
+            # v0.2.4, which is kept so stored values do not change — but a
+            # package with no label left it empty, and Provenance refuses an
+            # empty version, so this one path raised. No label: our own rule
+            # version, as every other path in this function stamps.
             return Resolved(grams / g_per_ml / VOLUME_ML[dst], dst,
                             _prov(declared_by, pid, retrieved, "calculated",
-                                  bounded_ref(package.label or "", "package"),
+                                  bounded_ref(package.label or CONVERT_VERSION,
+                                              "package"),
                                   min(CONF_PACKAGE_DECLARED, conf),
                                   dprov.license))
         return Unresolved(
