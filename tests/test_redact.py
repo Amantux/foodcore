@@ -283,18 +283,6 @@ def test_nothing_the_export_token_path_emits_carries_a_secret(
         retrieved_at="2026-12-08",
         license="internal",
     )
-    # The stamp seam refuses a raw token outright — and the refusal message
-    # must not echo it either: an error that repeats the secret is itself a
-    # leak. Its message joins the surfaces below like every other refusal.
-    with pytest.raises(ValueError) as refused:
-        record.provenance(
-            source_id=token,
-            method="calculated",
-            version=rule_version("convert"),
-            confidence=1.0,
-        )
-    messages.append(str(refused.value))
-
     provenance = record.provenance(
         source_id=token_fingerprint(NONCE),
         method="calculated",

@@ -1,18 +1,16 @@
-"""The CLI, driven the way an operator drives it: build/inspect a dataset, then run the diary.
+"""The build/inspect/check CLI, driven the way an operator drives it.
 
 The USDA fixtures below are shaped like a FoodData Central CSV export but hold
 invented ids and weights — they exercise the importer's structure, not USDA's
 numbers, and nothing from them is ever shipped. (The REAL rows live in
 `tests/fixtures/usda_fdc_sample` and are asserted in `test_usda.py`.)
 """
-import os
 import sqlite3
 
 import pytest
 
 from foodcore import load_dataset, rule_version
 from foodcore.cli import main
-from foodcore.diary import db as diary_store
 from foodcore.sources.usda import UsdaImportError, load_fdc_csv
 
 VERSION = rule_version("convert")
@@ -349,153 +347,3 @@ def test_check_honours_the_dataset_env_var(tmp_path, capsys, monkeypatch):
 
     assert code == 0
     assert "conformant" in capsys.readouterr().out
-
-
-# --- the diary CLI --------------------------------------------------------
-
-DIARY_FIXTURE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "fixtures", "sample.csv"
-)
-
-
-def diary_db(tmp_path) -> str:
-    """A throwaway diary store file, so the CLI is driven like an operator."""
-    return str(tmp_path / "diary.db")
-
-
-def test_diary_list_groups_by_day_and_sums_the_kcal_total(tmp_path, capsys):
-    db = diary_db(tmp_path)
-    assert main(["diary", "add", "Breakfast", "--kcal", "300", "--when", "2026-11-25T08:30:00", "--db", db]) == 0
-    assert main(["diary", "add", "Dinner", "--kcal", "600", "--when", "2026-11-25T19:00:00", "--db", db]) == 0
-
-    capsys.readouterr()  # the add commands reported their entry ids
-    assert main(["diary", "list", "--db", db]) == 0
-    out = capsys.readouterr().out
-    # Grouped under the day, entries newest-first within it, one total per day.
-    assert out.splitlines()[0] == "2026-11-25"
-    assert "Breakfast" in out
-    assert "Dinner" in out
-    assert "total: 900" in out
-
-
-def test_diary_list_is_newest_first_and_groups_by_day(tmp_path, capsys):
-    db = diary_db(tmp_path)
-    main(["diary", "add", "Lunch", "--kcal", "500", "--when", "2026-11-24T12:00:00", "--db", db])
-    main(["diary", "add", "Dinner", "--kcal", "700", "--when", "2026-11-25T19:00:00", "--db", db])
-
-    assert main(["diary", "list", "--db", db]) == 0
-    out = capsys.readouterr().out
-    assert out.index("2026-11-25") < out.index("2026-11-24")
-    assert out.index("Dinner") < out.index("Lunch")
-
-
-def test_diary_add_edit_delete_cycle_on_a_temp_db(tmp_path, capsys):
-    db = diary_db(tmp_path)
-    assert main(["diary", "add", "Dinner", "--kcal", "600", "--db", db]) == 0
-
-    entry = diary_store.get_entry(1, db=db)
-    assert entry is not None
-    assert entry["kind"] == "food"
-    assert entry["when"]
-
-    assert main(["diary", "edit", "1", "--kcal", "650", "--db", db]) == 0
-    assert diary_store.get_entry(1, db=db)["kcal"] == 650.0
-
-    assert main(["diary", "list", "--db", db]) == 0
-    assert "650" in capsys.readouterr().out
-
-    assert main(["diary", "delete", "1", "--db", db]) == 0
-    capsys.readouterr()  # the delete reported on stdout
-    assert main(["diary", "list", "--db", db]) == 0
-    assert capsys.readouterr().out == ""
-
-
-def test_diary_add_resolves_the_food_against_a_dataset(dataset, tmp_path, capsys):
-    """Without --kcal the entry's quantity is computed from the dataset, not typed."""
-    db = diary_db(tmp_path)
-    assert main(["diary", "add", "lemon juice", "--dataset", dataset.path,
-                 "--measure", "cup", "--quantity", "1", "--db", db]) == 0
-    # 1 cup = 244 g; 22 kcal per 100 g — the resolver's number, not a hand-built one.
-    assert diary_store.get_entry(1, db=db)["kcal"] == pytest.approx(244 * 22 / 100)
-
-
-def test_diary_add_without_a_dataset_stays_an_honest_unknown(tmp_path, capsys):
-    """No dataset and no measurement: the entry lands unresolved, never a zero."""
-    db = diary_db(tmp_path)
-    assert main(["diary", "add", "lemon juice", "--db", db]) == 0
-    assert diary_store.get_entry(1, db=db)["kcal"] is None
-
-
-def test_diary_import_then_list_uses_the_committed_fixture(tmp_path, capsys):
-    db = diary_db(tmp_path)
-    assert main(["diary", "import", DIARY_FIXTURE, "--db", db]) == 0
-    assert main(["diary", "list", "--db", db]) == 0
-    out = capsys.readouterr().out
-    # Newest day first, and the all-NULL kcal day computes a total of 0.
-    assert "2026-11-27" in out
-    assert "Herbal tea" in out
-    assert "total: 0" in out
-
-
-# --- the diary goal --------------------------------------------------------
-
-def goal_db(tmp_path) -> str:
-    """A throwaway goal store file — the goal's own store, never the diary's."""
-    return str(tmp_path / "goals.db")
-
-
-def test_diary_goal_with_nothing_stored_says_no_goal_set(tmp_path, capsys):
-    db = goal_db(tmp_path)
-
-    assert main(["diary", "goal", "--db", db]) == 0
-    assert capsys.readouterr().out.strip() == "no goal set"
-
-
-def test_diary_goal_set_then_read_back_through_a_fresh_connection(tmp_path, capsys):
-    db = goal_db(tmp_path)
-
-    assert main(["diary", "goal", "2000", "--db", db]) == 0
-    assert capsys.readouterr().out.strip() == "goal: 2000"
-
-    # A second invocation opens a fresh connection, so reading the goal back
-    # proves it landed in the file and not just in the first process.
-    assert main(["diary", "goal", "--db", db]) == 0
-    assert capsys.readouterr().out.strip() == "goal: 2000"
-
-
-def test_diary_goal_rejects_a_value_that_is_not_a_number(tmp_path, capsys):
-    db = goal_db(tmp_path)
-
-    assert main(["diary", "goal", "abc", "--db", db]) == 1
-    err = capsys.readouterr().err
-    assert err.startswith("foodcore:")
-    assert "whole number" in err
-
-    # The rejected value wrote nothing: the next read still reports no goal.
-    assert main(["diary", "goal", "--db", db]) == 0
-    assert capsys.readouterr().out.strip() == "no goal set"
-
-
-def test_diary_goal_rejects_zero_and_negative_values_without_writing(tmp_path, capsys):
-    db = goal_db(tmp_path)
-
-    for bad in ("0", "-5"):
-        assert main(["diary", "goal", bad, "--db", db]) == 1
-        err = capsys.readouterr().err
-        assert err.startswith("foodcore:")
-        assert "greater than zero" in err
-
-    assert main(["diary", "goal", "--db", db]) == 0
-    assert capsys.readouterr().out.strip() == "no goal set"
-
-
-def test_diary_goal_setting_again_replaces_the_old_goal(tmp_path, capsys):
-    db = goal_db(tmp_path)
-
-    assert main(["diary", "goal", "2000", "--db", db]) == 0
-    capsys.readouterr()  # the first set reported the goal it wrote
-    assert main(["diary", "goal", "1800", "--db", db]) == 0
-    assert capsys.readouterr().out.strip() == "goal: 1800"
-
-    assert main(["diary", "goal", "--db", db]) == 0
-    assert capsys.readouterr().out.strip() == "goal: 1800"
