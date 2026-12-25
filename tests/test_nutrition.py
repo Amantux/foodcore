@@ -474,7 +474,7 @@ def test_total_source_id_lists_every_member_while_the_list_fits():
     assert len(p.source_id) == 125 <= MAX_PROVENANCE_FIELD_LEN
 
 
-# Mutation-checked 2026-12-25: deleting the over-the-bound branch in
+# Mutation-checked 2026-12-25: composing the id without bounded_ref in
 # nutrition._total makes all three cases raise "provenance source_id must be
 # at most 128 characters" out of compute_recipe — the regression this pins.
 @pytest.mark.parametrize("n", [11, 20, 60])
@@ -508,6 +508,44 @@ def test_the_digest_names_the_set_of_members_not_their_order():
     assert source_id(list(reversed(lines))) == source_id(lines)
     # Same count, one different member: a different id.
     assert source_id(lines[:19] + _distinct_food_lines(21)[20:]) != source_id(lines)
+
+
+def _distinct_version_lines(n):
+    """``n`` lines from ``n`` dataset editions, so a total joins ``n`` versions."""
+    return [
+        RecipeLine(
+            f"food {i}",
+            grams(100.0, version=f"dataset-2018-{i:02d}"),
+            composition("1", "Food", BASIS_RAW, {"calories": (100.0, "kcal")},
+                        version=f"dataset-2018-{i:02d}"),
+            used_as=BASIS_RAW,
+        )
+        for i in range(n)
+    ]
+
+
+def _total_version(n):
+    return compute_recipe(RecipeInput("x", 1, _distinct_version_lines(n))).per_recipe[
+        "calories"].outcome.provenance.version
+
+
+def test_joined_versions_are_listed_while_the_list_fits():
+    # Byte for byte what v0.2.4 returned.
+    assert _total_version(3) == (
+        "dataset-2018-00+dataset-2018-01+dataset-2018-02+" + ALGORITHM_VERSION)
+
+
+# Mutation-checked 2026-12-25: joining the versions without bounded_ref makes
+# both cases raise "provenance version must be at most 128 characters".
+@pytest.mark.parametrize("n", [9, 12])
+def test_a_recipe_from_many_dataset_editions_totals_instead_of_raising(n):
+    version = _total_version(n)
+    # The dataset editions are named by count and digest; the algorithm
+    # version — the part that says which rule produced the value — stays
+    # readable, exactly once.
+    assert re.fullmatch(
+        rf"versions\({n}:[0-9a-f]{{12}}\)\+{re.escape(ALGORITHM_VERSION)}", version)
+    assert len(version) <= MAX_PROVENANCE_FIELD_LEN
 
 
 # --------------------------------------------------------------------------

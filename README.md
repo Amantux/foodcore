@@ -99,6 +99,13 @@ never be stored and later mistaken for evidence. Both classes are frozen and
 have `to_dict()`, whose `"status"` key (`"resolved"` / `"unresolved"`) is the
 discriminator to serialise and branch on.
 
+`source_id` and `version` are bounded — at most 128 characters, no control
+characters — and constructing a `Provenance` outside that raises `ValueError`.
+That rule is for values you pass in. An id the engines put together themselves
+(`168894#p1`, `calc(usda:1,usda:2)`, a package's label) is cited verbatim when
+it fits and as `<kind>(<count>:<digest>)` — `row(2:74e500084969)` — when it
+would not, so a long id in your data never turns an answer into an exception.
+
 `license` matters downstream: USDA is CC0 (no duties), Open Food Facts is ODbL
 (attribution and share-alike). The licence travels with the value because a host
 app cannot work out its obligations from an aggregate number.

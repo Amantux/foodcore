@@ -29,7 +29,14 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from .datasets import Dataset, FoodRecord
-from .provenance import Provenance, ReaskOption, Resolved, Unresolved
+from .provenance import (
+    MAX_PROVENANCE_FIELD_LEN,
+    Provenance,
+    ReaskOption,
+    Resolved,
+    Unresolved,
+    bounded_ref,
+)
 from .units import (
     COUNT_UNITS,
     MASS_G,
@@ -136,8 +143,8 @@ def _dataset_prov(dataset: Dataset, food: FoodRecord, row_id: str, method: str,
     looks it up.
     """
     return dataset.provenance_for(
-        food.provider, f"{food.source_id}#{row_id}", method, confidence,
-        CONVERT_VERSION,
+        food.provider, bounded_ref(f"{food.source_id}#{row_id}", "row", 2),
+        method, confidence, CONVERT_VERSION,
     )
 
 
@@ -382,9 +389,10 @@ def _combine(a: Provenance, b: Provenance) -> Provenance:
     method = max((a.method, b.method), key=lambda m: ladder.index(m)
                  if m in ladder else len(ladder))
     weaker = a if a.confidence <= b.confidence else b
-    return _prov(weaker.source, f"{a.source_id}+{b.source_id}", weaker.retrieved,
-                 method, weaker.version, min(a.confidence, b.confidence),
-                 weaker.license)
+    return _prov(weaker.source,
+                 bounded_ref(f"{a.source_id}+{b.source_id}", "combined", 2),
+                 weaker.retrieved, method, weaker.version,
+                 min(a.confidence, b.confidence), weaker.license)
 
 
 def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
@@ -403,7 +411,12 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
             f"{(food.description if food else 'this food')}: {PACKAGE_REFUSAL_NOTE}",
         )
 
-    pid = package.source_id or package.label or "caller-declared"
+    # A label is free text off a tin and an id is whatever the caller's record
+    # held: either can be longer than Provenance allows, or carry a tab. The
+    # declared size is still a fact we can convert, so the id is bounded here
+    # rather than left to make the conversion raise.
+    pid = bounded_ref(
+        package.source_id or package.label or "caller-declared", "package")
     declared_by = package.source or PACKAGE_DEFAULT_SOURCE
     # Date AND licence come from the same place, or neither does. Taking
     # `retrieved` from the dataset's snapshot while hardcoding `license` from
@@ -470,7 +483,7 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
             g_per_ml, _pid, conf = derived
             return Resolved(grams / g_per_ml / VOLUME_ML[dst], dst,
                             _prov(declared_by, pid, retrieved, "calculated",
-                                  package.label or "",
+                                  bounded_ref(package.label or "", "package"),
                                   min(CONF_PACKAGE_DECLARED, conf),
                                   dprov.license))
         return Unresolved(
@@ -622,15 +635,23 @@ def _as_convention(outcome, note: str):
     if not getattr(outcome, "resolved", False):
         return outcome
     prov = outcome.provenance
+    # The convention is appended to an id and a version that are already as
+    # long as they are; what is appended stays readable and the rest is
+    # shortened if the two no longer fit together.
+    via = f" via {VERSION}"
     return Resolved(
         outcome.value,
         outcome.unit,
         Provenance(
             source=prov.source,
-            source_id=f"{prov.source_id} via {VERSION}",
+            source_id=bounded_ref(
+                prov.source_id, "id",
+                room=MAX_PROVENANCE_FIELD_LEN - len(via)) + via,
             retrieved=prov.retrieved,
             method="inferred",
-            version=f"{prov.version}+{VERSION}",
+            version=bounded_ref(
+                prov.version, "versions",
+                room=MAX_PROVENANCE_FIELD_LEN - len(VERSION) - 1) + f"+{VERSION}",
             confidence=min(prov.confidence, CONFIDENCE),
             license=prov.license,
         ),

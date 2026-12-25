@@ -4,6 +4,7 @@ pass vacuously if the guard were removed, so they assert the raise explicitly.
 """
 import base64
 import dataclasses
+import re
 
 import pytest
 
@@ -17,6 +18,7 @@ from foodcore.provenance import (
     Resolved,
     Unresolved,
     VocabularyError,
+    bounded_ref,
 )
 from foodcore.token_store import token_fingerprint
 from foodcore.tokens import TOKEN_SHAPE
@@ -119,6 +121,42 @@ def test_version_over_length_is_rejected():
 def test_source_id_over_length_is_rejected():
     with pytest.raises(ValueError, match="at most 128"):
         prov(source_id="x" * 129)
+
+
+# --- ids the engine composes itself ---------------------------------------
+# The bound above is for what a caller passes in. The engines also build ids
+# out of data, and route those through bounded_ref so that an id nobody passed
+# cannot make a Resolved | Unresolved function raise. The tests above are the
+# other half of the contract: bounded_ref is not a way round them.
+
+def test_an_engine_ref_that_already_fits_is_returned_unchanged():
+    assert bounded_ref("168894#p1", "row", 2) == "168894#p1"
+    assert bounded_ref("x" * 128, "row") == "x" * 128
+    assert bounded_ref("", "row") == ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["x" * 129, "Chopped\ttomatoes", "0001234\n", "a\x00b", "a\x7fb", "a\x9fb",
+     "\ud800" * 129],
+)
+def test_an_engine_ref_provenance_would_refuse_becomes_kind_count_and_digest(value):
+    got = bounded_ref(value, "row", 2)
+    assert re.fullmatch(r"row\(2:[0-9a-f]{12}\)", got)
+    # The point of it: Provenance takes the result in either bounded field.
+    assert prov(source_id=got).source_id == got
+    assert prov(version=got).version == got
+
+
+def test_an_engine_ref_digest_is_stable_and_distinct_per_value():
+    # Pinned: a stored id must mean the same thing in the next release.
+    assert bounded_ref("x" * 129, "row") == "row(1:0ec9eb33e745)"
+    assert bounded_ref("x" * 129, "row") != bounded_ref("x" * 130, "row")
+
+
+def test_an_engine_ref_can_leave_room_for_a_readable_suffix():
+    assert bounded_ref("x" * 100, "id", room=100) == "x" * 100
+    assert re.fullmatch(r"id\(1:[0-9a-f]{12}\)", bounded_ref("x" * 101, "id", room=100))
 
 
 @pytest.mark.parametrize(

@@ -65,7 +65,14 @@ import threading
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, NamedTuple, Sequence
 
-from .provenance import Outcome, Provenance, ReaskOption, Resolved, Unresolved
+from .provenance import (
+    Outcome,
+    Provenance,
+    ReaskOption,
+    Resolved,
+    Unresolved,
+    bounded_ref,
+)
 from .registry import SourceRecord
 from .units import VOLUME_ML, measure_key, tokenise
 
@@ -859,7 +866,8 @@ class Dataset:
             value=chosen.grams_per_unit,
             unit="g",
             provenance=self._provenance(
-                record.provider, f"{record.source_id}#{chosen.source_id}",
+                record.provider,
+                bounded_ref(f"{record.source_id}#{chosen.source_id}", "row", 2),
                 chosen.method, chosen.confidence, version,
             ),
         )
@@ -934,8 +942,8 @@ class Dataset:
             value=float(row["per_100g"]),
             unit=row["unit"],
             provenance=self._provenance(
-                row["provider"], row["source_id"], row["method"],
-                float(row["confidence"]), version,
+                row["provider"], bounded_ref(row["source_id"], "row"),
+                row["method"], float(row["confidence"]), version,
             ),
         )
 

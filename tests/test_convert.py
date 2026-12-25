@@ -4,6 +4,8 @@ Expected grams come from the real USDA portion rows in the fixture, so where a
 number here disagrees with folklore ("a cup of flour is 120 g") the dataset
 wins — that is the entire point of importing it.
 """
+import re
+
 import pytest
 
 from foodcore import (ReaskOption, SourceRecord, build_dataset, load_dataset,
@@ -733,3 +735,139 @@ def test_a_cross_dimension_conversion_without_a_dataset_refuses_cleanly():
 
     assert not getattr(got, "resolved", False)
     assert got.reason == "no_dataset"
+
+
+# --- ids the engine composes are never why a conversion raises --------------
+# convert() promises Resolved | Unresolved. It builds provenance ids out of a
+# package's label, a dataset's row ids, two ids joined, an id plus the
+# household convention — none of them a value the caller passed as provenance,
+# all of them able to break Provenance's 128-character / no-control-character
+# rule. Each test below resolved on v0.2.4, and raised ValueError before the
+# ids went through provenance.bounded_ref (mutation-checked 2026-12-25, site
+# by site).
+
+LONG_LABEL = "Chopped tomatoes in rich tomato juice, " * 4
+
+
+@pytest.mark.parametrize("package", [
+    PackageSize(net_g=400, label=LONG_LABEL),            # 156 characters
+    PackageSize(net_g=400, label="Chopped\ttomatoes"),   # a tab off a spreadsheet
+    PackageSize(net_g=400, source_id="0001234\n"),       # a barcode with its newline
+])
+def test_a_package_whose_label_or_id_provenance_would_refuse_still_converts(package):
+    got = convert(1, "can", "g", package=package)
+    assert isinstance(got, Resolved) and got.value == 400.0
+    assert re.fullmatch(r"package\(1:[0-9a-f]{12}\)", got.provenance.source_id)
+
+    same = convert(2, "can", "can", package=package)
+    assert isinstance(same, Resolved) and same.value == 2
+    assert same.provenance.source_id == got.provenance.source_id
+
+
+def test_a_long_package_label_still_converts_to_a_volume(dataset):
+    got = convert(1, "can", "cup", package=PackageSize(net_g=400, label=LONG_LABEL),
+                  food=rec(dataset, FLOUR), dataset=dataset)
+    assert isinstance(got, Resolved)
+    assert re.fullmatch(r"package\(1:[0-9a-f]{12}\)", got.provenance.source_id)
+    assert len(got.provenance.version) <= 128
+
+
+def test_a_package_id_that_fits_is_cited_verbatim():
+    assert convert(1, "can", "g", package=PackageSize(
+        net_g=400, label="400 g tin")).provenance.source_id == "400 g tin"
+    assert convert(1, "can", "g", package=PackageSize(
+        net_g=400, source_id="0001234")).provenance.source_id == "0001234"
+
+
+def write_flours(path, food_id="168894", cup_id="p1", piece_id="p2"):
+    """Three flours, so a bare "flour" is ambiguous and the household
+    convention decides; the all-purpose one carries the ids under test."""
+    foods = [(food_id, "Wheat flour, white, all-purpose, enriched, bleached"),
+             ("170684", "Arrowroot flour"), ("169999", "Carob flour")]
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "x", "2025-04-01", "CC0-1.0")],
+        foods=[{"key": f"usda:{fid}", "name": name, "provider": "usda",
+                "source_id": fid} for fid, name in foods],
+        portions=[
+            {"food_key": f"usda:{fid}", "measure": measure, "grams": g,
+             "method": "measured", "confidence": 0.95,
+             "source_id": pid if fid == food_id else "p9"}
+            for fid, _ in foods
+            for measure, g, pid in (("Cup", 125.0, cup_id), ("piece", 30.0, piece_id))
+        ],
+        nutrients=[],
+    )
+    dataset = load_dataset(str(path))
+    return dataset, dataset.food_record(f"usda:{food_id}")
+
+
+@pytest.mark.parametrize("food_id, cup_id", [
+    ("sku-" + "9" * 66, "row-" + "7" * 66),
+    ("0123456789012", "portion-" + "a" * 120),
+])
+def test_a_dataset_with_long_ids_still_converts(tmp_path, food_id, cup_id):
+    dataset, flour = write_flours(tmp_path / "fc.sqlite", food_id, cup_id)
+
+    to_grams = convert(1.0, "cup", "g", food=flour, dataset=dataset)
+    assert isinstance(to_grams, Resolved) and to_grams.value == 125.0
+    assert re.fullmatch(r"row\(2:[0-9a-f]{12}\)", to_grams.provenance.source_id)
+
+    to_cups = convert(250.0, "g", "cup", food=flour, dataset=dataset)
+    assert isinstance(to_cups, Resolved) and to_cups.value == pytest.approx(2.0)
+    assert to_cups.provenance.source_id == to_grams.provenance.source_id
+
+
+def test_a_two_step_conversion_with_long_ids_still_converts(tmp_path):
+    # Each half fits (81 characters); joined as "a+b" they do not.
+    dataset, flour = write_flours(tmp_path / "fc.sqlite", "f" * 40, "a" * 40, "b" * 40)
+
+    got = convert(1.0, "cup", "piece", food=flour, dataset=dataset)
+
+    assert isinstance(got, Resolved) and got.value == pytest.approx(125.0 / 30.0)
+    assert re.fullmatch(r"combined\(2:[0-9a-f]{12}\)", got.provenance.source_id)
+
+
+def test_a_two_step_conversion_cites_both_halves_while_they_fit(tmp_path):
+    dataset, flour = write_flours(tmp_path / "fc.sqlite")
+    assert convert(1.0, "cup", "piece", food=flour, dataset=dataset
+                   ).provenance.source_id == "168894#p1+168894#p2"
+
+
+def test_the_household_convention_with_a_long_id_still_converts(tmp_path):
+    from foodcore.rules.household_v1 import VERSION as HOUSEHOLD
+
+    # "168894#<110 chars>" fits on its own; " via household/..." pushes it over.
+    dataset, _ = write_flours(tmp_path / "fc.sqlite", cup_id="p" * 110)
+
+    got = convert_text("2 cups flour", "g", dataset=dataset)
+
+    assert isinstance(got, Resolved) and got.value == 250.0
+    # What was appended stays readable; what it was appended to is shortened.
+    assert re.fullmatch(rf"id\(1:[0-9a-f]{{12}}\) via {re.escape(HOUSEHOLD)}",
+                        got.provenance.source_id)
+    assert got.provenance.version == f"{rule_version('convert')}+{HOUSEHOLD}"
+
+
+def test_the_household_convention_with_a_long_version_still_converts(tmp_path):
+    from foodcore.rules.household_v1 import VERSION as HOUSEHOLD
+
+    dataset, _ = write_flours(tmp_path / "fc.sqlite")
+    label = ("Strong white bread flour, " * 5)[:115]
+
+    got = convert_text("1 bag flour", "cup", dataset=dataset,
+                       package=PackageSize(net_g=1000, label=label))
+
+    assert isinstance(got, Resolved) and got.value == pytest.approx(8.0)
+    assert got.provenance.version.endswith(f"+{HOUSEHOLD}")
+    assert len(got.provenance.version) <= 128
+    assert len(got.provenance.source_id) <= 128
+
+
+def test_the_household_convention_is_cited_in_full_while_it_fits(tmp_path):
+    from foodcore.rules.household_v1 import VERSION as HOUSEHOLD
+
+    dataset, _ = write_flours(tmp_path / "fc.sqlite")
+    got = convert_text("2 cups flour", "g", dataset=dataset)
+    assert got.provenance.source_id == f"168894#p1 via {HOUSEHOLD}"
+    assert got.provenance.version == f"{rule_version('convert')}+{HOUSEHOLD}"
