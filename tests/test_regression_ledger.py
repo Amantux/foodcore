@@ -191,6 +191,73 @@ LEDGER = [
             "test_no_detail_contains_a_machine_artifact"
         ),
     ),
+    Regression(
+        pr="idea 324",
+        idea="idea 324",
+        invariant=(
+            "an ambiguous food name yields unresolved with its candidates "
+            "named — never a guessed match"
+        ),
+        guard="tests/test_diary_resolver.py::test_ambiguous_name_is_unresolved",
+    ),
+    Regression(
+        pr="idea 324",
+        idea="idea 324",
+        invariant=(
+            "an unknown food_key yields unresolved — never a value built "
+            "from a key the dataset does not hold"
+        ),
+        guard="tests/test_diary_resolver.py::test_unknown_food_key_is_unresolved",
+    ),
+    Regression(
+        pr="idea 324",
+        idea="idea 324",
+        invariant=(
+            "a nutrient the source does not report renders unknown "
+            "(nutrient_not_reported) — never a silent zero"
+        ),
+        guard=(
+            "tests/test_diary_resolver.py::"
+            "test_unreported_nutrient_is_unknown_never_zero"
+        ),
+    ),
+    Regression(
+        pr="idea 324",
+        idea="idea 324",
+        invariant=(
+            "a zero or under-specified quantity persists unresolved — never "
+            "stored as a resolved zero"
+        ),
+        guard=(
+            "tests/test_diary_resolver.py::"
+            "test_zero_or_under_specified_quantity_stays_unresolved"
+        ),
+    ),
+    Regression(
+        pr="idea 324",
+        idea="idea 324",
+        invariant=(
+            "a measure the dataset publishes no portion for yields "
+            "unresolved (no_portion_data) — never a guessed weight"
+        ),
+        guard=(
+            "tests/test_diary_resolver.py::"
+            "test_measure_without_a_published_portion_is_unresolved"
+        ),
+    ),
+    Regression(
+        pr="idea 324",
+        idea="idea 324",
+        invariant=(
+            "an entry with resolved amounts survives the contract serializer, "
+            "the diary export document and the undo snapshot unchanged — each "
+            "reconstructed from its serialized form compares equal"
+        ),
+        guard=(
+            "tests/test_diary_resolver.py::"
+            "test_a_resolved_entry_survives_every_serialization_path_unchanged"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

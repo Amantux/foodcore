@@ -377,7 +377,7 @@ _CREATE_ENTRIES = (
     "date TEXT NOT NULL, "
     "meal TEXT NOT NULL, "
     "entry TEXT NOT NULL, "
-    "kcal REAL NOT NULL, "
+    "kcal REAL, "
     "note TEXT, "
     "source TEXT NOT NULL CHECK (source IN ('manual','imported')), "
     "created_at TEXT NOT NULL, "
@@ -387,7 +387,7 @@ _CREATE_ENTRIES = (
 _CREATE_LAST_USED = (
     "CREATE TABLE IF NOT EXISTS last_used ("
     "user_id TEXT NOT NULL, entry TEXT NOT NULL, meal TEXT NOT NULL, "
-    "kcal REAL NOT NULL, last_used_at TEXT NOT NULL, use_count INTEGER NOT NULL, "
+    "kcal REAL, last_used_at TEXT NOT NULL, use_count INTEGER NOT NULL, "
     "PRIMARY KEY (user_id, entry, meal));"
 )
 
@@ -413,7 +413,7 @@ def add_entry(
     date: str,
     meal: str,
     entry: str,
-    kcal: float,
+    kcal: float | None,
     note: str,
     source: str = "manual",
 ) -> None:
@@ -424,6 +424,11 @@ def add_entry(
     replaces it. Re-logging a meal therefore replaces the prior row instead of
     duplicating it, while a different meal-time or a different entry names a
     different slot and gets its own row.
+
+    ``kcal=None`` is an honest unknown — nothing measured, nothing resolved —
+    and is stored as ``NULL``, never as a zero: the same rule the household
+    diary log follows. Callers that can compute the quantity (the resolver, or
+    an operator's measurement) pass the number they actually have.
     """
     if source not in _VALID_SOURCES:
         raise ValueError(
@@ -492,14 +497,15 @@ def record_use(
     user_id: str,
     entry: str,
     meal: str,
-    kcal: float,
+    kcal: float | None,
     at: str | None = None,
 ) -> None:
     """Record that ``user_id`` used ``entry`` — the per-user last-used write.
 
     Each use bumps the entry's use count and stamps the moment of use, so the
     diary can later rank what a user relied on. ``at`` is injectable for tests
-    and defaults to the wall clock.
+    and defaults to the wall clock. ``kcal=None`` records an honest unknown:
+    the roll remembers the food without remembering a number it never had.
     """
     moment = at if at is not None else datetime.utcnow().isoformat()
     conn.execute(
