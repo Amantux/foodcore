@@ -43,7 +43,9 @@ slot, and therefore its own row.
 
 Alongside it the diary keeps a per-user ``last_used`` roll — the last-used
 tracking that answers "what did this user most recently log?" — written and read
-through this module too, so the diary keeps a single data layer.
+through this module too, so the diary keeps a single data layer. The per-user
+daily calorie goal lives here as well: a setting rather than a derived fact,
+written by :func:`set_goal` and read by :func:`get_goal`.
 """
 from __future__ import annotations
 
@@ -78,10 +80,12 @@ __all__ = [
     "add_imported",
     "daily_total",
     "entries_for",
+    "get_goal",
     "get_top_used",
     "init_db",
     "load_entries",
     "record_use",
+    "set_goal",
 ]
 
 # --- the read path: one ISO-8601 day of entries, and the honest daily total ---
@@ -391,6 +395,12 @@ _CREATE_LAST_USED = (
     "PRIMARY KEY (user_id, entry, meal));"
 )
 
+_CREATE_GOALS = (
+    "CREATE TABLE IF NOT EXISTS goals ("
+    "user_id TEXT PRIMARY KEY, "
+    "kcal INTEGER NOT NULL CHECK (kcal > 0));"
+)
+
 
 def init_db(path: str) -> sqlite3.Connection:
     """Create the diary's tables on ``path`` and return its connection.
@@ -403,6 +413,7 @@ def init_db(path: str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute(_CREATE_ENTRIES)
     conn.execute(_CREATE_LAST_USED)
+    conn.execute(_CREATE_GOALS)
     conn.commit()
     return conn
 
@@ -538,3 +549,33 @@ def get_top_used(
         "LIMIT ?",
         (user_id, limit),
     ).fetchall()
+
+
+def set_goal(conn: sqlite3.Connection, user_id: str, kcal: int) -> None:
+    """Set ``user_id``'s daily calorie goal — the per-user goal write.
+
+    The goal is a setting, not a derived fact: one row per user, upserted, so
+    setting it again replaces the prior value instead of adding a second. The
+    table's ``CHECK (kcal > 0)`` is the hard boundary — a goal of zero or less
+    is not a goal — and the database refuses one with a
+    ``sqlite3.IntegrityError``.
+    """
+    conn.execute(
+        "INSERT INTO goals (user_id, kcal) VALUES (?, ?) "
+        "ON CONFLICT (user_id) DO UPDATE SET kcal = excluded.kcal",
+        (user_id, kcal),
+    )
+    conn.commit()
+
+
+def get_goal(conn: sqlite3.Connection, user_id: str) -> int | None:
+    """Return ``user_id``'s daily calorie goal, or ``None`` when unset.
+
+    The read half of the goal pair: a user who has never set a goal has none,
+    and ``None`` says so rather than inventing a default to total against.
+    """
+    row = conn.execute(
+        "SELECT kcal FROM goals WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    return row["kcal"] if row is not None else None

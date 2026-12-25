@@ -21,7 +21,9 @@ import argparse
 import datetime
 import sqlite3
 import sys
+from pathlib import Path
 
+from . import store
 from .datasets import DatasetError, build_dataset, check_dataset, load_dataset
 from .diary import (
     LoggedFood,
@@ -34,6 +36,17 @@ from .diary import (
     resolve_logged_food,
     update_entry,
 )
+
+#: The CLI diary is one household's diary, so its single goal is stored under
+#: this user id. Per-user isolation is the store layer's job; the command line
+#: has exactly one household to name.
+GOAL_USER = "household"
+
+#: The goal store's default file: ``data/goals.db`` at the repo root, the same
+#: state directory the household log uses. Its own file, because the goal lives
+#: in foodcore.store's database — whose ``entries`` table has a different
+#: schema from the household log's — and the two must not share one.
+GOAL_DB = Path(__file__).resolve().parent.parent / "data" / "goals.db"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diary = sub.add_parser(
         "diary",
-        help="the household food diary: add / list / edit / delete / import",
+        help="the household food diary: add / list / edit / delete / import / goal",
     )
     diary_commands = diary.add_subparsers(dest="diary_command", required=True)
 
@@ -137,6 +150,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     diary_import.add_argument("path", help="path to the diary CSV to import")
     diary_import.add_argument("--db", default=None, help="diary store file")
+
+    # The kcal is a plain string, not `type=int`: a bad value must surface
+    # through the project's own error style (a `foodcore:` line on stderr),
+    # not through argparse's usage text.
+    diary_goal = diary_commands.add_parser(
+        "goal",
+        help="show or set the household's daily calorie goal",
+    )
+    diary_goal.add_argument(
+        "kcal", nargs="?",
+        help="the new daily goal in kcal; omit to show the current one",
+    )
+    diary_goal.add_argument("--db", default=None, help="goal store file")
 
     args = parser.parse_args(argv)
     if args.command == "build-usda":
@@ -246,6 +272,8 @@ def _diary(args) -> int:
         return _diary_edit(args)
     if args.diary_command == "delete":
         return _diary_delete(args)
+    if args.diary_command == "goal":
+        return _diary_goal(args)
     return _diary_import(args)
 
 
@@ -347,6 +375,44 @@ def _diary_import(args) -> int:
         return 1
     print(f"imported {count} entries from {args.path}")
     return 0
+
+
+def _diary_goal(args) -> int:
+    path = args.db if args.db is not None else str(GOAL_DB)
+    try:
+        # The value is validated before the store is opened, so a rejected
+        # goal writes nothing at all — not a row, not a file.
+        kcal = None if args.kcal is None else _parse_goal_kcal(args.kcal)
+        # "Created on first use" includes the directory it lands in — the
+        # same deal the household log's store makes for every path it opens.
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        conn = store.init_db(path)
+        if kcal is None:
+            goal = store.get_goal(conn, GOAL_USER)
+            print(f"goal: {goal}" if goal is not None else "no goal set")
+        else:
+            store.set_goal(conn, GOAL_USER, kcal)
+            print(f"goal: {kcal}")
+    except (ValueError, sqlite3.Error) as exc:
+        print(f"foodcore: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _parse_goal_kcal(value: str) -> int:
+    """Parse a goal typed on the command line, in the project's plain words.
+
+    The parser hands the value over as a plain string, so a bad one is
+    refused here — before anything is written — with a message an operator
+    can act on, instead of Python's ``invalid literal for int()`` text.
+    """
+    try:
+        kcal = int(value)
+    except ValueError:
+        raise ValueError("the daily goal must be a whole number of calories") from None
+    if kcal <= 0:
+        raise ValueError("the daily goal must be greater than zero")
+    return kcal
 
 
 def _fmt_kcal(value: float) -> str:
