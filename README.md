@@ -485,8 +485,9 @@ So CI verifies the artifact the hosts actually consume, in a job separate
 from the checkout suite: `python -m build` produces the wheel and sdist,
 `wheelcheck/check_wheel.py` inspects them against the tree (the dataset
 shipped at full size, every subpackage present, no top-level `app/`
-entries), the wheel goes into a fresh venv whose `pip freeze` must show only
-pip/setuptools/wheel before pytest is even installed, and
+entries, `foodcore` the only console script), the wheel goes into a fresh
+venv whose `pip freeze` must show only pip/setuptools/wheel before pytest is
+even installed, and
 `wheelcheck/test_wheel.py` then runs from outside the checkout with the
 checkout off `sys.path` — zero skips by construction, so a wheel that cannot
 load its bundled dataset fails the job. See `wheelcheck/README.md` for the
