@@ -91,6 +91,9 @@ class AllergenRuleset:
     complete: frozenset[str]      # may say less than an entry inside them
     process: frozenset[str]       # opaque words for what was done to the food
     form_or_unit: frozenset[str]
+    forms_at_the_end: frozenset[str]
+    headings: frozenset[str]
+    unnamed: frozenset[str]
     meat: frozenset[str]
     dish_neutral: frozenset[str]
     precaution_markers: tuple[str, ...]
@@ -254,6 +257,9 @@ def _build_allergens(mod) -> AllergenRuleset:
         complete=frozenset((*mod.MATERIAL_PHRASES, *mod.COMPLETE_TERMS)),
         process=frozenset(mod.PROCESS_WORDS),
         form_or_unit=frozenset(mod.FORM_OR_UNIT_WORDS),
+        forms_at_the_end=frozenset(mod.FORMS_AT_THE_END),
+        headings=frozenset(mod.HEADINGS),
+        unnamed=frozenset(mod.UNNAMED_WORDS),
         meat=frozenset(mod.MEAT),
         dish_neutral=frozenset(mod.DISH_NEUTRAL),
         precaution_markers=tuple(mod.PRECAUTION_MARKERS),

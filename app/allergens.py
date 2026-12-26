@@ -373,6 +373,39 @@ def _names_a_form(tokens: Sequence[str], matches: Sequence[PhraseMatch],
     return ""
 
 
+#: After these a word is not the end of the name: "potatoes, skins on".
+_GOES_ON = frozenset({"on", "off", "in", "for", "to", "of", "per", "as", "from", "with"})
+
+
+def _ends_in_a_form(words: Sequence[str], matches: Sequence[PhraseMatch],
+                    ruleset: AllergenRuleset) -> str:
+    """The "slice" of "steak slice", or "". ``words`` keep their plurals."""
+    in_entry = {i for m in matches for i in range(m.start, m.start + m.length)}
+    end = len(words)
+    while end and words[end - 1] not in ruleset.forms_at_the_end and (
+            _NUMERIC_RE.match(words[end - 1])
+            or words[end - 1] in ruleset.stop_words - _GOES_ON):
+        end -= 1
+    if end < 2 or words[end - 1] not in ruleset.forms_at_the_end or end - 1 in in_entry:
+        return ""
+    before = words[end - 2]
+    return "" if _NUMERIC_RE.match(before) or before in _AMOUNT_WORDS else words[end - 1]
+
+
+def _heading(text: str, tokens: Sequence[str], matches: Sequence[PhraseMatch],
+             ruleset: AllergenRuleset) -> PhraseMatch | None:
+    """The "Nuts" of "Nuts, almonds", when a food it groups is named."""
+    first = matches[0] if matches else None
+    if (first is None or first.start or first.phrase not in ruleset.headings
+            or tokenize(text.split(",")[0]) != tuple(tokens[:first.length])
+            or ruleset.unnamed & set(tokens)):
+        return None
+    group = {h.allergen for h in first.value.hits if h.state == "contains"}  # type: ignore[attr-defined]
+    named = any(h.allergen in group and h.state == "contains"
+                for m in matches[1:] for h in m.value.hits)  # type: ignore[attr-defined]
+    return first if named else None
+
+
 # --- allergen key resolution -------------------------------------------------
 
 # What users and labels actually write, mapped to ruleset keys. Unknown names
@@ -788,8 +821,8 @@ def _unread(text: str) -> str:
     if any(c == "\ufffd" or unicodedata.category(c) == "Cs"
            or (unicodedata.category(c)[0] == "L" and not c.isascii()) for c in folded):
         return "unrecognised: characters that cannot be read"
-    if text.strip() and not tokenize(text):
-        return "unrecognised: no words"
+    if any(lo <= ord(c) <= hi for c in text for lo, hi in text_v1.FOOD_EMOJI):
+        return "unrecognised: a picture of a food"
     return ""
 
 
@@ -817,12 +850,15 @@ def _scan_ingredient(
 
     matches, leftover = match_phrases(main_tokens, index, max_words)
     opaque_hit = ""
+    heading = _heading(ing.text, main_tokens, matches, ruleset)
     for match in matches:
         scan.recognised.append(match.phrase)
         if not ing.components:
             opaque_hit = opaque_hit or match.value.unscreened  # type: ignore[attr-defined]
         for hit in match.value.hits:  # type: ignore[attr-defined]
             assert isinstance(hit, PhraseHit)
+            if match is heading and hit.state == "may_contain":
+                continue
             state = (
                 AllergenState.CONTAINS if hit.state == "contains"
                 else AllergenState.MAY_CONTAIN
@@ -866,7 +902,9 @@ def _scan_ingredient(
         t for t in leftover
         if t not in ruleset.stop_words and not _NUMERIC_RE.match(t)
     )
-    form = _names_a_form(main_tokens, matches, ruleset) if not ing.components else ""
+    form = "" if ing.components else (
+        _names_a_form(main_tokens, matches, ruleset)
+        or _ends_in_a_form(tuple(w for w in main.split() if w), matches, ruleset))
     if form and not opaque_hit:
         opaque_hit = f"{form!r} can add ingredients the name does not say"
     if not opaque_hit and not ing.components and _names_a_dish(matches, ruleset):
@@ -881,6 +919,8 @@ def _scan_ingredient(
     unread = _unread(ing.text) if not ing.components else ""
     if unread:
         scan.unscreened.append(unread)
+    elif ing.text.strip() and not scan.recognised and not unrecognised and not ing.components:
+        scan.unscreened.append("unrecognised: no food is named")
 
     # An optional ingredient can be left out, so positive evidence becomes
     # precautionary — but never a clearance, so `unknown` stays `unknown`.

@@ -111,7 +111,8 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "egg wash", "dried egg", "egg noodles", "frittata",
             "salad cream", "lemon curd", "yorkshire pudding",
             "creme anglaise", "creme patissiere", "frangipane", "macaroon",
-            "amaretti", "nougat", "banana bread", "brioche",
+            "amaretti", "nougat", "banana bread", "pumpkin bread", "zucchini bread",
+            "courgette bread", "lime curd", "orange curd", "brioche",
             "caesar dressing", "caesar salad dressing",
         ),
     },
@@ -271,6 +272,10 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("fried mozzarella", "often floured or battered"),
         ("mozzarella sticks", "usually breaded"),
         ("cheese sticks", "often breaded, or made of pastry"),
+        ("cream of mushroom", "the soup is usually thickened with flour"),
+        ("cream of tomato", "the soup is usually thickened with flour"),
+        ("cream of chicken", "the soup is usually thickened with flour"),
+        ("cream of celery", "the soup is usually thickened with flour"),
         ("cauliflower cheese", "the sauce is usually thickened with flour"),
         ("fried rice", "usually seasoned with soy sauce"),
         ("miso", "some miso is made with barley or wheat"),
@@ -320,6 +325,11 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("chicken fried steak", "often dipped in milk"),
         ("roux", "usually made with butter"),
         ("garlic bread", "usually made with butter"),
+        ("garlic baguette", "usually made with butter"),
+        ("garlic ciabatta", "usually made with butter"),
+        ("pumpkin bread", "usually made with butter or milk"),
+        ("zucchini bread", "usually made with butter or milk"),
+        ("courgette bread", "usually made with butter or milk"),
         ("corn bread", "usually made with milk or buttermilk"),
         ("naan", "usually enriched with yoghurt or ghee"),
         ("pastry", "often made with butter"),
@@ -383,6 +393,7 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "peanuts": (
         ("nut", "mixed and unnamed nuts often include peanuts"),
+        ("nut butter", "often made with peanuts"),
     ),
     "sulfites": (
         ("bottled lemon juice", "commonly preserved with sulfites"),
@@ -582,6 +593,17 @@ PROCESS_WORDS: tuple[str, ...] = (
 # "Cinnamon stick" is in KNOWN_FREE.
 FORM_OR_UNIT_WORDS: tuple[str, ...] = ("stick", "cup")
 
+# The same, but only at the end of a name and spelled just so: a "steak slice",
+# a "chicken cube", a "lemon drizzle", "rice thins", "potato skins". "Chicken
+# slices" are chicken, and "beef cubes" are beef.
+FORMS_AT_THE_END: tuple[str, ...] = ("slice", "cube", "drizzle", "thins", "skins")
+
+# A heading in front of the food it groups: "Nuts, almonds". Its `may_contain` is
+# about unnamed ones, so it is dropped when one is named and none of
+# UNNAMED_WORDS is there ("Nuts, mixed, with almonds").
+HEADINGS: tuple[str, ...] = ("nut",)
+UNNAMED_WORDS: tuple[str, ...] = ("mixed", "assorted", "mix", "selection", "other")
+
 # Market names of single foods, by the allergen they are. Each is `contains`
 # for that one, and like the opaque terms stays `unknown` for every other: these
 # are sold smoked, tinned in sauce or breaded as often as plain, and nobody has
@@ -689,7 +711,7 @@ KNOWN_FREE: tuple[str, ...] = (
     "molasses", "agave syrup", "baking soda", "bicarbonate of soda",
     "yeast", "dried yeast", "cocoa", "cocoa powder", "cacao",
     "beef tomato", "beef tomatoes",
-    "cinnamon stick", "celery stick", "carrot stick", "cucumber stick",
+    "ice cube", "sugar cube", "cinnamon stick", "celery stick", "carrot stick", "cucumber stick",
     "water", "cold water", "boiling water", "ice", "vinegar",
     "white wine vinegar", "red wine vinegar", "cider vinegar",
     "apple cider vinegar", "tea", "green tea", "coffee", "espresso",

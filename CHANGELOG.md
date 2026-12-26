@@ -58,7 +58,7 @@ Every change is stricter: no verdict got weaker over the 50,035 phrases compared
 **FoodCore does not check mustard, celery or lupin.** They must be declared in the
 UK and EU, and no answer here says anything about them, "nothing found" included.
 
-Five rules, because "nothing found" was said about words that had been skipped:
+Seven rules, because "nothing found" was said about words that had been skipped:
 
 - **A longer entry never says less than a shorter one inside it.** "Fresh pasta"
   was listed for its egg and so lost the wheat of "pasta". The exceptions, such as
@@ -73,8 +73,13 @@ Five rules, because "nothing found" was said about words that had been skipped:
   Of 633 ingredient names, five are newly `unknown`: fish stock and hoisin,
   oyster, teriyaki and Worcestershire sauce.
 
-- **Text the screen cannot read is `unknown`**: broken characters, and any letters
-  that are not Latin. "牛奶" and "молоко" (milk) were reported as nothing found.
+- **The same for slice, cube, drizzle, thins and skins at the end of a name**:
+  "steak slice" and "vanilla slice" are pastries. "2 slices ham", "chicken slices"
+  and "1 slice lemon" keep their answers; "lemon slice" is `unknown`.
+- **A line that names no food is `unknown`**: "100 g", "2 cups", "½".
+- **Text the screen cannot read is `unknown`**: broken characters, any letters
+  that are not Latin, and a food emoji ("rice 🍚"). "牛奶" and "молоко" (milk) were
+  reported as nothing found. ™, ® and plain decoration are still ignored.
 - **Only a claim about an allergen lowers `contains` to `may_contain`.** "Eggs,
   free range" and "milk free from hormones" were read as egg-free and milk-free.
   Nor does a claim lower the food it names: "lactose free milk" and "egg free
@@ -82,30 +87,31 @@ Five rules, because "nothing found" was said about words that had been skipped:
 
 And the entries:
 
-- **Now `contains`**: wheat in egg noodles and custard creams; egg in lemon curd.
+- **Now `contains`**: wheat in egg noodles and custard creams; egg in lemon, lime
+  and orange curd.
 - **Now `may_contain`**: crustaceans in crab sticks, wheat in scampi.
 - **Common foods whose allergen is not in the name** were reported as nothing
   found for it.
   - Now `contains`: milk in half and half, hollandaise, brioche, nutella,
     frangipane, pesto, peanut butter cups and Caesar dressing; egg in brioche, macaroons, amaretti, nougat,
-    frangipane, crème anglaise, crème pâtissière, banana bread and Caesar
-    dressing; wheat in béchamel, mornay sauce, crème pâtissière, baklava, burger
+    frangipane, crème anglaise, crème pâtissière, banana, pumpkin and
+    zucchini bread and Caesar dressing; wheat in béchamel, mornay sauce, crème pâtissière, baklava, burger
     buns, fresh pasta, rye bread, chicken fried steak, mini cheddars, fish sticks,
     ginger nuts, shoyu and ponzu; soy in nutella; crustaceans and molluscs in XO
     sauce.
   - Now `may_contain`: milk in roux, naan, pastry, pie crust, biscuits, garlic
-    bread, corn bread, banana bread, praline, gianduja, baklava, lasagne,
+    bread, garlic baguette and ciabatta, corn, banana, pumpkin and zucchini bread, praline, gianduja, baklava, lasagne,
     frittata, digestive biscuits, chicken fried steak, lobster bisque and
     gentleman's relish; egg in custard, ice cream, marzipan, lasagne, corn bread,
     fried rice, tagliatelle, chicken fried steak, crab sticks and surimi; wheat in
     fried chicken, fish, seafood, onions and mozzarella, mozzarella and cheese
     sticks, cauliflower cheese, surimi, crab sticks, satay, oyster sauce, falafel,
-    miso, oats, oat milk and flour, lobster bisque, furikake and fried rice; gluten
+    miso, cream of mushroom, tomato, chicken and celery, oats, oat milk and flour, lobster bisque, furikake and fried rice; gluten
     in pickled onions, plant milk and Worcestershire sauce; soy in chocolate,
     satay, oyster sauce, XO sauce, surimi, crab sticks, rice crackers, plant milk,
     furikake and fried rice; fish in furikake, ponzu and XO sauce; tree nuts in
     butter chicken and plant milk; peanuts in unnamed, chopped and mixed nuts, nut
-    oil and nut milk; sesame in hoisin sauce; sulfites in wine vinegar,
+    oil, nut milk and nut butter (not in "Nuts, almonds", where the nut is named); sesame in hoisin sauce; sulfites in wine vinegar,
     pickled onions, bottled lemon juice, dried mango and molasses.
 - **Fish, shellfish and nuts by their market names** now `contains` that one
   allergen, were `unknown`, and stay `unknown` for the others: 89 names of fish

@@ -29,6 +29,17 @@ NOT_FREE_OF: frozenset[str] = frozenset({
     "of", "flow", "flowing", "swimming", "living", "grazing", "pouring", "trade",
 })
 
+#: Emoji of something to eat or drink, as ranges of code points. Beside a name
+#: they can add to it, and the screen cannot read them. Any other symbol is
+#: decoration. Knives, forks, spoons and chopsticks are left out.
+FOOD_EMOJI: tuple[tuple[int, int], ...] = (
+    (0x1F32D, 0x1F330), (0x1F336, 0x1F336), (0x1F33D, 0x1F33F), (0x1F344, 0x1F373),
+    (0x1F375, 0x1F37C), (0x1F37E, 0x1F37F), (0x1F382, 0x1F382), (0x1F41F, 0x1F421),
+    (0x1F950, 0x1F961), (0x1F963, 0x1F96F), (0x1F980, 0x1F980), (0x1F990, 0x1F991),
+    (0x1F99E, 0x1F99E), (0x1F9AA, 0x1F9AA), (0x1F9C0, 0x1F9C6), (0x1F9C8, 0x1F9CB),
+    (0x1FAD0, 0x1FADF), (0x2615, 0x2615),
+)
+
 STOP_WORDS: frozenset[str] = frozenset({
     # quantities and units
     "g", "gram", "grams", "kg", "kilo", "kilos", "mg", "ml", "l", "litre",

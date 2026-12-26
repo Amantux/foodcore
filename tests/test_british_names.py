@@ -6,9 +6,15 @@ food is never dropped on the way.
 import pytest
 
 from foodcore import SourceRecord
-from foodcore.allergens import SensitivityProfile, screen, tokenize
+from foodcore.allergens import (
+    SensitivityProfile,
+    _index_for,
+    build_phrase_index,
+    screen,
+    tokenize,
+)
 from foodcore.convert import convert_text
-from foodcore.datasets import build_dataset, load_dataset
+from foodcore.datasets import _has_what_it_is_free_of, build_dataset, load_dataset
 from foodcore.dietary import screen_diets
 from foodcore.rules import allergen_ruleset, allergens_v1
 from foodcore.rules.household_v1 import (
@@ -283,7 +289,8 @@ ENTRIES = {
     ("egg", "contains"): (
         "amaretti|banana bread|brioche|caesar dressing|caesar salad dressing|"
         "chicken egg|creme anglaise|creme patissiere|duck egg|frangipane|goose egg|"
-        "lemon curd|macaroon|nougat|salad cream|yorkshire pudding"
+        "lemon curd|macaroon|nougat|salad cream|yorkshire pudding|pumpkin bread|"
+        "zucchini bread|courgette bread|lime curd|orange curd"
     ),
     ("egg", "may_contain"): (
         "chicken fried steak|corn bread|crab stick|crabstick|custard|fried rice|"
@@ -306,7 +313,8 @@ ENTRIES = {
     ("milk", "may_contain"): (
         "baklava|banana bread|biscuit|chicken fried steak|corn bread|frittata|"
         "garlic bread|gentleman's relish|gianduja|ginger nuts|lasagne|lobster bisque|"
-        "naan|pastry|pie crust|praline|roux"
+        "naan|pastry|pie crust|praline|roux|garlic baguette|garlic ciabatta|"
+        "pumpkin bread|zucchini bread|courgette bread"
     ),
     ("molluscs", "contains"): (
         "xo sauce"
@@ -315,7 +323,7 @@ ENTRIES = {
         "seafood"
     ),
     ("peanuts", "may_contain"): (
-        "nut|nut milk"
+        "nut|nut milk|nut butter"
     ),
     ("sesame", "contains"): (
         "hummous|humous"
@@ -350,7 +358,8 @@ ENTRIES = {
         "fried calamari|fried chicken|fried cod|fried fish|fried haddock|"
         "fried mozzarella|fried onions|fried plaice|fried prawns|fried rice|"
         "fried shrimp|fried squid|furikake|lobster bisque|miso|mozzarella sticks|"
-        "oat flour|oat milk|oyster sauce|satay|scampi|surimi"
+        "oat flour|oat milk|oyster sauce|satay|scampi|surimi|cream of mushroom|"
+        "cream of tomato|cream of chicken|cream of celery"
     ),
 }
 
@@ -451,10 +460,50 @@ def test_a_word_for_processing_leaves_the_rest_unknown(word):
     assert _states(f"potato {word}")["egg"] == "unknown"
 
 
-def test_the_words_for_processing_include_these():
-    assert {"fried", "battered", "breaded", "crispy", "stuffed", "filled", "glazed",
-            "nuggets", "fingers", "bites", "balls", "bar", "roll", "pie", "bake", "dip",
-            "style", "flavoured"} <= set(allergens_v1.PROCESS_WORDS)
+def test_the_words_for_processing_are_exactly_these():
+    assert set(allergens_v1.PROCESS_WORDS) == {
+        "fried", "battered", "breaded", "crumbed", "coated", "crispy", "stuffed", "filled",
+        "filling", "topping", "glazed", "marinated", "pickled", "nuggets", "fingers",
+        "bites", "balls", "bar", "roll", "pie", "bake", "dip", "style", "flavoured",
+        "flavored"}
+
+
+@pytest.mark.parametrize("meat", allergens_v1.MEAT)
+def test_a_meat_beside_another_food_is_a_dish(meat):
+    assert _states(f"{meat} and broccoli")["soybeans"] == "unknown"
+    assert _states(meat)["soybeans"] == "no_known_ingredient_identified"
+
+
+def test_mutton_swede_and_wholemeal_are_known_words(shipped_dataset):
+    """Named here because the tests above read the lists they check."""
+    assert "mutton" in allergens_v1.MEAT
+    assert "unknown" not in _states("swede").values()
+    assert shipped_dataset.search_foods("swede")[0].source_id == "168454"
+    assert _states("wholemeal flour")["wheat"] == "contains"
+    assert "unknown" not in _states("wholemeal flour").values()
+    assert shipped_dataset.resolve_food("wholemeal flour").food.source_id == "168893"
+    assert usda_wording("wholemeal pasta") == "whole wheat pasta"
+
+
+@pytest.mark.parametrize("text", [
+    "steak slice", "chicken slice", "vanilla slice", "date slice", "custard slice",
+    "steak slice, 200 g", "chicken cube", "lemon drizzle", "rice thins", "potato skins"])
+def test_a_form_that_ends_the_name_leaves_the_rest_unknown(text):
+    """Mutation-checked: a steak slice is pastry."""
+    assert _states(text)["wheat"] == "unknown"
+
+
+@pytest.mark.parametrize("text", [
+    "2 slices ham", "chicken slices", "1 slice lemon", "ham, 1 slice", "slice of ham",
+    "beef cubes", "2 ice cubes", "1 sugar cube", "potatoes, skins on", "thin rice"])
+def test_a_form_that_measures_the_food_does_not(text):
+    assert "unknown" not in _states(text).values()
+
+
+@pytest.mark.parametrize("text", ["100 g", "2 cups", "123", "½", "fresh", "chopped", "!!"])
+def test_a_line_without_a_food_is_unknown(text):
+    """Mutation-checked: a line of only amounts used to read as nothing found."""
+    assert set(_states(text).values()) == {"unknown"}
 
 
 @pytest.mark.parametrize("text", [
@@ -615,6 +664,7 @@ def test_what_a_name_says_it_is_free_of():
                        ("gluten and dairy free bread", {"gluten", "dairy"}),
                        ("soup, no milk", {"milk"}), ("no added sugar jam", {"sugar"}),
                        ("nuts, without salt or oil", {"salt", "oil"}), ("non-dairy cream", {"dairy"}),
+                       ("bread free of milk", {"milk"}),
                        ("free range eggs", set()), ("eggs, free range", set()),
                        ("meatless ham", {"meat"}), ("ham (96% fat free)", {"fat"}), ("ham", set())]:
         assert free_from(text)[0] == free, text
@@ -688,7 +738,8 @@ def test_a_broken_character_finds_nothing(shipped_dataset, text):
     assert not convert_text(f"2 cups {text}", "g", dataset=shipped_dataset).resolved
 
 
-@pytest.mark.parametrize("text", [*BROKEN, "牛奶", "молоко", "rice 米", "🥛", "!!"])
+@pytest.mark.parametrize("text", [*BROKEN, "牛奶", "молоко", "rice 米", "🥛", "!!",
+                                  "rice 🍚", "rice 🥜", "🧀 potato", "salad🦐", "tea ☕"])
 def test_text_the_screen_cannot_read_is_unknown(text):
     """Mutation-checked: the characters were dropped, and what was left screened."""
     assert set(_states(text).values()) == {"unknown"}
@@ -696,6 +747,149 @@ def test_text_the_screen_cannot_read_is_unknown(text):
         v.state.value for v in screen_diets([text]).verdicts}
 
 
-@pytest.mark.parametrize("text", ["jalapeño", "½ cup rice", "rice™", "rice 🍚", "Kiwi"])
+@pytest.mark.parametrize("text", ["jalapeño", "½ cup rice", "rice™", "rice®", "rice ©", "rice ⚠️",
+                                  "✨ rice ✨", "rice 🍴", "Kiwi"])
 def test_accents_and_symbols_are_read(text):
     assert "unknown" not in _states(text).values()
+
+
+def test_free_of_says_nothing_about_the_word_before_it():
+    """Mutation-checked: "bread free of milk" is not free of bread."""
+    assert _states("bread free of milk")["wheat"] == "contains"
+    assert _states("cheese free of egg")["milk"] == "contains"
+
+
+@pytest.mark.parametrize("text, row, dropped", [
+    ("flakes without milk", "flakes without milk", False),
+    ("flakes without milk", "flakes with milk", True),
+    ("flakes without milk", "flakes without milk, whole milk added", True),
+    ("flakes without milk, whole milk added", "flakes without milk, whole milk added", False),
+    ("milk without milk", "milk, whole", True),
+])
+def test_a_row_may_name_the_thing_only_in_a_claim(text, row, dropped):
+    """Mutation-checked: a row that claims it and adds it needs text that does both."""
+    assert _has_what_it_is_free_of(*free_from(text), row) is dropped
+
+
+def test_an_entry_inherits_nothing_it_already_says():
+    """Mutation-checked: its own answer for an allergen wins over a weaker one."""
+    rules = allergen_ruleset()
+    own, _ = build_phrase_index(rules.phrases)
+    entries, _ = _index_for(rules)
+    for key, (phrase, entry) in entries.items():
+        mine = own[key][1]
+        said = {(h.allergen, h.state) for h in mine}
+        for hit in entry.hits[len(mine):]:
+            assert not said & {(hit.allergen, "contains"), (hit.allergen, hit.state)}, phrase
+            said.add((hit.allergen, hit.state))
+
+
+#: Every "Nuts, X" row USDA has, without the ten that are mixed nuts, and what
+#: 0.3.0 said about peanuts: "?" is `unknown`, "-" is nothing found.
+NUT_ROWS = """
+? acorn flour, full fat
+? acorns, dried
+? acorns, raw
+? almond butter, plain, with salt added
+? almond butter, plain, without salt added
+? almond paste
+- almonds
+? almonds, blanched
+? almonds, dry roasted, with salt added
+? almonds, dry roasted, without salt added
+? almonds, honey roasted, unblanched
+? almonds, oil roasted, lightly salted
+? almonds, oil roasted, with salt added
+? almonds, oil roasted, with salt added, smoke flavor
+? almonds, oil roasted, without salt added
+? beechnuts, dried
+? brazilnuts, dried, unblanched
+- butternuts, dried
+? cashew butter, plain, with salt added
+? cashew butter, plain, without salt added
+? cashew nuts, dry roasted, with salt added
+? cashew nuts, dry roasted, without salt added
+? cashew nuts, oil roasted, with salt added
+? cashew nuts, oil roasted, without salt added
+- cashew nuts, raw
+? chestnuts, chinese, boiled and steamed
+? chestnuts, chinese, dried
+? chestnuts, chinese, raw
+? chestnuts, chinese, roasted
+? chestnuts, european, boiled and steamed
+? chestnuts, european, dried, peeled
+? chestnuts, european, dried, unpeeled
+? chestnuts, european, raw, peeled
+? chestnuts, european, raw, unpeeled
+? chestnuts, european, roasted
+? chestnuts, japanese, boiled and steamed
+? chestnuts, japanese, dried
+? chestnuts, japanese, raw
+? chestnuts, japanese, roasted
+- coconut cream, canned, sweetened
+? coconut cream, raw (liquid expressed from grated meat)
+? coconut meat, dried (desiccated), creamed
+? coconut meat, dried (desiccated), not sweetened
+? coconut meat, dried (desiccated), sweetened, flaked, canned
+? coconut meat, dried (desiccated), sweetened, flaked, packaged
+? coconut meat, dried (desiccated), sweetened, shredded
+? coconut meat, dried (desiccated), toasted
+? coconut meat, raw
+? coconut milk, canned (liquid expressed from grated meat and water)
+? coconut milk, frozen (liquid expressed from grated meat and water)
+? coconut milk, raw (liquid expressed from grated meat and water)
+? coconut water (liquid from coconuts)
+? formulated, wheat-based, all flavors except macadamia, without salt
+? formulated, wheat-based, unflavored, with salt added
+? ginkgo nuts, canned
+? ginkgo nuts, dried
+? ginkgo nuts, raw
+- hazelnuts or filberts
+? hazelnuts or filberts, blanched
+? hazelnuts or filberts, dry roasted, without salt added
+? hickorynuts, dried
+? macadamia nuts, dry roasted, with salt added
+? macadamia nuts, dry roasted, without salt added
+- macadamia nuts, raw
+- pecans
+? pecans, dry roasted, with salt added
+? pecans, dry roasted, without salt added
+? pecans, oil roasted, with salt added
+? pecans, oil roasted, without salt added
+? pilinuts, dried
+- pine nuts, dried
+? pine nuts, pinyon, dried
+? pistachio nuts, dry roasted, with salt added
+? pistachio nuts, dry roasted, without salt added
+- pistachio nuts, raw
+? walnuts, black, dried
+? walnuts, dry roasted, with salt added
+? walnuts, english
+? walnuts, glazed
+"""
+#: Stricter than 0.3.0: no nut the rules know is named, so the heading still counts.
+NOT_A_KNOWN_NUT = ("acorn", "butternuts", "formulated, wheat-based, unflavored", "ginkgo")
+
+
+def test_a_heading_does_not_accuse_the_nut_it_groups():
+    """Mutation-checked: the answer for peanuts is 0.3.0's, row by row."""
+    rows = [line.split(" ", 1) for line in NUT_ROWS.strip().splitlines()]
+    assert len(rows) == 79
+    for before, name in rows:
+        expected = ("may_contain" if name.startswith(NOT_A_KNOWN_NUT) else
+                    {"?": "unknown", "-": "no_known_ingredient_identified"}[before])
+        assert _states(f"Nuts, {name}")["peanuts"] == expected, name
+
+
+@pytest.mark.parametrize("text", [
+    "nuts", "mixed nuts", "assorted nuts", "nuts, assorted", "Nuts, mixed, with almonds",
+    "nuts, chopped", "Nuts, almonds and others", "nuts almonds", "nut butter",
+    "Nuts, nut butter", "may contain nuts"])
+def test_unnamed_nuts_may_still_be_peanuts(text):
+    """Mutation-checked."""
+    assert _states(text)["peanuts"] == "may_contain"
+
+
+def test_a_nut_heading_hides_no_peanut_that_is_named():
+    assert _states("Nuts, almonds, peanuts")["peanuts"] == "contains"
+    assert _states("Nuts, almonds")["tree_nuts"] == "contains"

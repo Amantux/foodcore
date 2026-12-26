@@ -121,6 +121,8 @@ UK and EU. No verdict covers them, so "no known ingredient identified" says
 nothing about them, and an app used there must tell people so. The allergens that
 are checked are the nine US majors, gluten, sulfites and molluscs.
 
+**"Lactose" is treated as milk**, so lactose-free milk reads `contains` milk.
+
 ## Installing
 
 ```bash
