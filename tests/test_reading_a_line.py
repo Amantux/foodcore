@@ -341,7 +341,7 @@ def test_gram_flour_is_still_chickpea_flour(text):
 
 @pytest.mark.parametrize("text", [
     "a gram flour", "half gram flour", "x gram flour", "1. gram flour", "1) gram flour",
-    "200 large gram flour", "\u0662\u0660\u0660 gram flour"])
+    "200 large gram flour", "200 whole gram flour", "\u0662\u0660\u0660 gram flour"])
 def test_an_unclear_gram_is_unknown(text):
     """Mutation-checked: neither chickpea nor wheat, and never clear."""
     assert _states(text)["wheat"] == "unknown" == _states(text)["gluten_free"]
@@ -349,6 +349,7 @@ def test_an_unclear_gram_is_unknown(text):
 
 def test_a_may_contain_line_reads_its_amounts_too():
     assert _states("onion, may contain 200 gram flour")["wheat"] == "may_contain"
+    assert _states("pure milk 5%, may contain 2 gram flour")["wheat"] == "may_contain"
     assert _states("onion 3, may contain a gram flour")["wheat"] == "unknown"
 
 
@@ -360,7 +361,12 @@ def test_a_may_contain_line_reads_its_amounts_too():
     ("dried egg noodles", "wheat", "contains"), ("dried egg noodles", "egg", "contains"),
     ("fried fish sticks", "wheat", "contains"), ("fried fish sticks", "fish", "contains"),
     ("whole chicken fried steak", "wheat", "contains"), ("wild rice cracker", "soybeans", "may_contain"),
-    ("fried rice cracker", "egg", "may_contain")])
+    ("fried rice cracker", "egg", "may_contain"),
+    # The longer name would drop an allergen, so the first one is kept.
+    ("wild rice milk", "milk", "contains"), ("ground almonds flour", "wheat", "contains"),
+    ("dried egg plant", "egg", "contains"),
+    # "Oat" is a food, not a harmless word: this is no milk chocolate.
+    ("oat milk chocolate", "milk", "may_contain")])
 def test_the_longer_name_after_a_harmless_word_is_kept(text, allergen, state):
     """Mutation-checked, both ways: what the shorter name may hold is kept too."""
     assert _states(text)[allergen] == state

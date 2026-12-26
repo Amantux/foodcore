@@ -336,6 +336,10 @@ class _Scan:
     unscreened: tuple[str, ...] = ()
 
 
+def _classes(value: object) -> set[str]:
+    return set(value)  # type: ignore[call-overload]
+
+
 def _scan(
     ing: IngredientRef,
     ruleset: DietaryRuleset,
@@ -346,12 +350,12 @@ def _scan(
     label = f"{path} → {ing.text}" if path else ing.text
     scan = _Scan(label=label)
     index, max_words = _index_for(ruleset)
-    matches, also = read_names(ing.text, words_of(ing.text), index, max_words)
+    matches, also = read_names(ing.text, words_of(ing.text), index, max_words, says=_classes)
     for match in matches:
         for cls in match.value:  # type: ignore[attr-defined]
             scan.hits.append((cls, match.phrase))
     for how, why in also.items():
-        other, _ = read_names(ing.text, words_of(ing.text, how), index, max_words, how)
+        other, _ = read_names(ing.text, words_of(ing.text, how), index, max_words, how, says=_classes)
         if {c for m in other for c in m.value} - {c for c, _ in scan.hits}:  # type: ignore[attr-defined]
             scan.unscreened += (why,)
     scans = [scan]

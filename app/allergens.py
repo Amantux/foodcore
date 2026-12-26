@@ -63,7 +63,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from .provenance import Provenance, bounded_ref
 from . import units
@@ -353,7 +353,7 @@ def _folded(words: frozenset[str]) -> frozenset[str]:
 
 #: The other ways to read a line, when the first one may be wrong.
 APART = "apart"      # no name across punctuation: "rice, milk" is not rice milk
-SHORT = "short"      # the first name kept: "dried banana" + "bread"
+OTHER = "other"      # the other of two names that overlap: "dried banana" + "bread"
 MEASURE = "measure"  # a unit, not part of a name: "a gram" + "flour"
 
 _UNITS = _folded(frozenset({
@@ -383,7 +383,7 @@ def _measures(text: str, words: Sequence[str], start: int = 0) -> tuple[set[int]
         for j in range(i - 1, -1, -1):
             before = _singularize(words[j])
             at = start + sum(w != BREAK for w in words[:j])
-            if before == BREAK or at in percents:
+            if at in percents:
                 continue
             if _NUMERIC_RE.match(before) or before in _NUMBERS:
                 first = at == 0 and _LIST_NUMBER_RE.match(folded)
@@ -398,6 +398,10 @@ def _measures(text: str, words: Sequence[str], start: int = 0) -> tuple[set[int]
     return sure, maybe
 
 
+def _contained(entry: object) -> set[str]:
+    return {h.allergen for h in entry.hits if h.state == "contains"}  # type: ignore[attr-defined]
+
+
 def read_names(
     text: str,
     words: Sequence[str],
@@ -405,13 +409,15 @@ def read_names(
     max_words: int,
     how: str = "",
     start: int = 0,
+    says: Callable[[object], set[str]] = _contained,
 ) -> tuple[tuple[PhraseMatch, ...], dict[str, str]]:
     """The listed names in ``words``, and why another reading may be right.
 
     :func:`match_phrases` with three more rules. A harmless word does not keep a
-    name from a longer one ("dried banana bread" is banana bread). A unit after
+    name from a longer one ("dried banana bread" is banana bread), unless that
+    would drop what the first one ``says`` ("wild rice milk"). A unit after
     an amount starts no name ("200 gram flour"). And where the line can be read
-    another way, the result says which (:data:`APART`, :data:`SHORT` or
+    another way, the result says which (:data:`APART`, :data:`OTHER` or
     :data:`MEASURE`) and why: a caller reads it again with ``how`` and must not
     call it clear of what either reading holds.
 
@@ -420,7 +426,7 @@ def read_names(
     tokens = tuple(_singularize(w) for w in words)
     sure, maybe = _measures(text, words, start)
     taken = sure | maybe if how == MEASURE else sure
-    passing = _folded(text_v1.STOP_WORDS) | _folded(allergen_ruleset().process)
+    passing = _folded(text_v1.STOP_WORDS)
     also: dict[str, str] = {}
 
     def longest(i: int, limit: int) -> int:
@@ -429,16 +435,33 @@ def read_names(
         return next((width for width in range(min(limit, max_words, len(tokens) - i), 0, -1)
                      if tokens[i:i + width] in index), 0)
 
+    def said(i: int, end: int) -> set[str]:
+        """All that the names in these tokens say."""
+        found: set[str] = set()
+        while i < end:
+            width = longest(i, end - i)
+            if width:
+                found |= says(index[tokens[i:i + width]][1])
+            i += width or 1
+        return found
+
     matches: list[PhraseMatch] = []
     i = 0
     while i < len(tokens):
         width = longest(i, max_words)
-        for j in range(i + 1, i + width) if how != SHORT else ():
+        for j in range(i + 1, i + width):
             if tokens[j - 1] not in passing:
                 break
-            if longest(j, max_words) > i + width - j:
-                also[SHORT] = f"{index[tokens[i:i + width]][0]!r} may be read two ways"
-                width = longest(i, j - i)
+            longer = longest(j, max_words)
+            if longer > i + width - j:
+                phrase, value = index[tokens[i:i + width]]
+                also[OTHER] = f"{phrase!r} may be read two ways"
+                kept = said(j, j + longer)
+                # "Dried" is only what was done to the apple of apple butter.
+                drops = (says(value) if tokens[i] in ("dry", "dried")
+                         else says(value) | said(i + width, j + longer)) - kept
+                if bool(drops) is (how == OTHER):
+                    width = longest(i, j - i)
                 break
         if width:
             phrase, value = index[tokens[i:i + width]]
@@ -1059,7 +1082,7 @@ def _scan_ingredient(
         other, _ = _scan_text(ing, ruleset, label, how)
         if set(other.matched) - set(scan.matched):
             scan.unscreened.append(why)
-        if how == SHORT:
+        if how == OTHER:
             # What dried banana may hold, dried banana bread may hold.
             for allergen, evidence in other.matched.items():
                 for ev in evidence:
