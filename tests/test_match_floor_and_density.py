@@ -499,3 +499,7 @@ def test_a_long_package_id_does_not_hide_the_assumption(shipped_dataset):
     got = convert(1, "box", "cup", food=sugar, dataset=shipped_dataset,
                   package=PackageSize(net_g=120.0, source_id="x" * 119))
     assert got.provenance.source_id.endswith("?assumed=unsifted")
+    # Mutation-checked: naming the food by a cooking word shortens the id again.
+    said = convert_text("1 box icing sugar", "cup", dataset=shipped_dataset,
+                        package=PackageSize(net_g=120.0, source_id="x" * 90))
+    assert "?assumed=unsifted via household/" in said.provenance.source_id

@@ -413,11 +413,11 @@ def _combine(a: Provenance, b: Provenance) -> Provenance:
                  min(a.confidence, b.confidence), weaker.license)
 
 
-def _package_ref(package_id: str, row: str) -> str:
+def _package_ref(package_id: str, row: str,
+                 room: int = MAX_PROVENANCE_FIELD_LEN) -> str:
     """A package's id and the food row it was weighed with, the row readable."""
     tail = f"+{row}"
-    return bounded_ref(package_id, "package",
-                       room=MAX_PROVENANCE_FIELD_LEN - len(tail)) + tail
+    return bounded_ref(package_id, "package", room=room - len(tail)) + tail
 
 
 def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
@@ -669,14 +669,16 @@ def _as_convention(outcome):
     # long as they are; what is appended stays readable and the rest is
     # shortened if the two no longer fit together.
     via = f" via {VERSION}"
+    room = MAX_PROVENANCE_FIELD_LEN - len(via)
+    package, plus, row = prov.source_id.rpartition("+")
+    ref = (_package_ref(package, row, room) if plus and "?assumed=" in row
+           else bounded_ref(prov.source_id, "id", room=room))
     return Resolved(
         outcome.value,
         outcome.unit,
         Provenance(
             source=prov.source,
-            source_id=bounded_ref(
-                prov.source_id, "id",
-                room=MAX_PROVENANCE_FIELD_LEN - len(via)) + via,
+            source_id=ref + via,
             retrieved=prov.retrieved,
             method="inferred",
             version=bounded_ref(
