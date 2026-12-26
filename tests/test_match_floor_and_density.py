@@ -6,9 +6,14 @@ word is a property of the whole catalogue.
 import pytest
 
 import foodcore
-from foodcore import FoodRecord, Portion
+from foodcore import FoodRecord, Portion, SourceRecord
 from foodcore.convert import CONVERT_VERSION, PackageSize, convert, convert_text
-from foodcore.rules.household_v1 import AS_IS, REFUSED_NAMES, household_source_id
+from foodcore.rules.household_v1 import (
+    AS_IS,
+    HOUSEHOLD_FOODS,
+    REFUSED_NAMES,
+    household_source_id,
+)
 
 
 @pytest.mark.parametrize("name", [
@@ -143,7 +148,7 @@ def test_as_is_is_only_for_one_food_before_and_after_a_kitchen_step(shipped_data
 
 @pytest.mark.parametrize("name", sorted(REFUSED_NAMES))
 def test_a_reviewed_trap_is_refused_with_choices(shipped_dataset, name):
-    """Mutation-checked: skipping the table makes 13 of these confident again."""
+    """Mutation-checked: skipping the table makes all but two of these confident again."""
     ids, why = REFUSED_NAMES[name]
     match = shipped_dataset.resolve_food(name)
     assert not match.confident and match.food is None and why
@@ -279,3 +284,55 @@ def test_a_weightless_row_refuses_rather_than_raises(shipped_dataset):
                       source_id="1", portions=(row,))
     got = convert(1, "g", "cup", food=food, dataset=shipped_dataset)
     assert got.reason == "no_portion_record"
+
+
+@pytest.mark.parametrize("text, key, grams", [
+    ("1 cup sifted powdered sugar", "usda:169656", 100.0),
+    ("1 cup whipped heavy cream", "usda:170859", 120.0),
+])
+def test_a_written_state_survives_a_tapped_food(shipped_dataset, text, key, grams):
+    """Mutation-checked: `food_key` alone used to answer the as-is weight, and
+    call it an assumption, against the words in the text."""
+    got = convert_text(text, "g", dataset=shipped_dataset, food_key=key)
+    assert got.value == grams and "assumed" not in got.provenance.source_id
+
+
+def test_whipped_cream_is_still_a_choice(shipped_dataset):
+    """It names products of its own, so it is not read as cream plus a state.
+    Mutation-checked: dropping the no-candidates condition answers 120."""
+    got = convert_text("1 cup whipped cream", "g", dataset=shipped_dataset)
+    assert got.reason == "ambiguous_food"
+
+
+def test_a_state_the_measure_lacks_is_refused_truthfully(shipped_dataset):
+    got = convert_text("1 tsp sifted powdered sugar", "g", dataset=shipped_dataset)
+    assert got.reason == "no_portion_record"
+    assert 'publishes no "tsp" as sifted' in got.detail
+
+
+def test_the_reviewed_tables_are_about_usda_rows(tmp_path):
+    """Another provider may number a food the same or sell one by that name.
+    Mutation-checked: ignoring the provider answers rice with dog biscuits, and
+    applying a trap to an exact name refuses these peaches."""
+    source = SourceRecord("off", "t", "2026-01-01", "ODbL-1.0")
+    path = tmp_path / "off.sqlite"
+    foodcore.build_dataset(path, sources=[source], portions=[], nutrients=[], foods=[
+        {"key": f"off:{i}", "name": name, "provider": "off", "source_id": i}
+        for i, name in (("168877", "Dog biscuits"), ("1", "Rice"), ("2", "Frozen peaches"))])
+    ds = foodcore.load_dataset(path)
+    assert ds.resolve_food("rice").food.description == "Rice"
+    assert ds.resolve_food("frozen peaches").food.description == "Frozen peaches"
+
+
+def test_candidates_stay_in_score_order(shipped_dataset):
+    """A host that takes the best score must land on the chosen food."""
+    for word in HOUSEHOLD_FOODS:
+        scores = [s for _, s in shipped_dataset.resolve_food(word).candidates]
+        assert scores == sorted(scores, reverse=True), word
+
+
+def test_a_long_package_id_does_not_hide_the_assumption(shipped_dataset):
+    sugar = shipped_dataset.food_by_source_id("169656")
+    got = convert(1, "box", "cup", food=sugar, dataset=shipped_dataset,
+                  package=PackageSize(net_g=120.0, source_id="x" * 119))
+    assert got.provenance.source_id.endswith("?assumed=unsifted")

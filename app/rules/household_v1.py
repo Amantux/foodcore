@@ -296,9 +296,13 @@ REFUSED_NAMES: dict[str, tuple[tuple[str, ...], str]] = {
     "dried mushrooms": ((), "matched shiitake; the phrase names no species"),
     "salted cabbage": ((), "matched mustard cabbage, a different vegetable"),
     "ground sausage": ((), "matched chorizo"),
+    "ground pork sausage": ((), "matched chorizo"),
+    "raw ground sausage": ((), "matched chorizo"),
+    "raw ground pork sausage": ((), "matched chorizo"),
     "canned spaghetti": ((), "matched one with meatballs"),
     "mustard seed": ((), "matched ground mustard; whole seeds weigh more a spoon"),
     "frozen peaches": ((), "matched sweetened ones; most are sold unsweetened"),
+    "frozen sliced peaches": ((), "matched sweetened ones, as above"),
     "frozen apricots": ((), "matched sweetened ones; the phrase does not say so"),
     "sliced frozen strawberries": (("168173",), "matched sweetened ones"),
 }

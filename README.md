@@ -159,7 +159,8 @@ Two ways to get from a name to a food, and they are not interchangeable:
 
   Two reviewed tables in `foodcore.rules.household_v1` come first. A listed
   cooking word names its usual food: `"flour"` is white wheat flour, `"rice"` is
-  raw long-grain. The match then carries the reason in `convention`, and the
+  raw long-grain. Unless the matcher had picked that row by itself, the match
+  carries the reason in `convention`, and the
   alternatives stay in `candidates`. **The weight is measured but the choice of
   food is assumed**, so show `convention` where the difference matters, or treat
   a match that has one as unconfirmed. (`convert_text` stamps such answers

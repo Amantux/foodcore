@@ -496,7 +496,7 @@ class FoodMatch:
 _SCORE_HEAD_EXACT = 100     # query IS the head noun ("butter" -> "Butter, salted")
 _SCORE_HEAD_SUBSET = 70     # query inside the head ("butter" -> "Peanut butter, ...")
 _SCORE_SEGMENTS = 70        # query is whole segments ("sesame oil" -> "Oil, sesame, ...")
-_SCORE_HOUSEHOLD = 70       # a curated cooking word ("flour" -> white wheat flour)
+_SCORE_HOUSEHOLD = 100      # a curated cooking word ("flour" -> white wheat flour)
 _SCORE_ANYWHERE = 50        # query somewhere in the full description
 
 #: Words that say a food has been turned into a different one. A row declaring
@@ -905,8 +905,9 @@ class Dataset:
             scored.append((row, score))
 
         refused = refused_name(query)
-        if refused is not None:
-            offered = [r for r in map(self.food_by_source_id, refused) if r]
+        # A row called exactly that is not the trap that was reviewed.
+        if refused is not None and all(s < _SCORE_HEAD_EXACT for _, s in scored):
+            offered = [r for r in map(self._usda_food, refused) if r]
             return self._match(query, False, offered, _SCORE_ANYWHERE,
                                [(row, min(s, _SCORE_ANYWHERE)) for row, s in scored])
 
@@ -919,11 +920,18 @@ class Dataset:
         source_id = household_source_id(query)
         if source_id and not (confident and scored[0][0]["source_id"] == source_id):
             # None when this dataset lacks the row: no default, not an error.
-            food = self.food_by_source_id(source_id)
+            food = self._usda_food(source_id)
             if food is not None:
                 return self._match(query, True, [food], _SCORE_HOUSEHOLD, scored,
                                    convention=household_note(query))
         return self._match(query, confident, [], 0, scored)
+
+    def _usda_food(self, source_id: str) -> FoodRecord | None:
+        """The reviewed tables cite FDC ids; another provider may reuse one."""
+        rows = self._query(
+            f"{_FOOD_SELECT} WHERE source_id = ? AND provider = 'usda' LIMIT 1",
+            (source_id,))
+        return self._record(rows[0]) if rows else None
 
     def _match(self, query: str, confident: bool, first: list[FoodRecord],
                first_score: int, scored: list[tuple[sqlite3.Row, int]],

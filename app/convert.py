@@ -209,6 +209,8 @@ def _grams_per_volume(unit: str, food: FoodRecord, *,
     if near is None:
         return Unresolved(
             "no_portion_record",
+            f'{food.description} publishes no "{unit}" as {qualifier}'
+            if qualifier is not None else
             f"{food.description} publishes no volume portion, "
             f"so {unit} cannot be weighed",
         )
@@ -487,7 +489,9 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
                 return per_unit
             unit_grams, row, conf, method = per_unit
             if method == "inferred":      # an assumed state must stay visible
-                pid = bounded_ref(f"{pid}+{food.source_id}#{row}", "combined", 2)
+                tail = f"+{food.source_id}#{row}"
+                pid = bounded_ref(pid, "package",
+                                  room=MAX_PROVENANCE_FIELD_LEN - len(tail)) + tail
             # The version slot has carried the package's LABEL here since
             # v0.2.4, which is kept so stored values do not change — but a
             # package with no label left it empty, and Provenance refuses an
@@ -617,21 +621,17 @@ def parse_quantity(text: str) -> ParsedQuantity:
     return ParsedQuantity(amount=amount, unit=unit, size=size, food_text=food_text)
 
 
-def _said_state(dataset: Dataset, food_text: str) -> tuple[FoodRecord, str, str] | None:
-    """(food, qualifier, convention) for "sifted powdered sugar", or None.
+def _said_state(food: FoodRecord | None, food_text: str) -> str | None:
+    """"sifted" for "sifted powdered sugar" when that is `food`, or None.
 
     Only a leading word, and only a state published for a food in ``AS_IS``.
     "Heavy cream, whipped" is left alone: after a comma it is an instruction
     for later, and the cup was measured before whipping.
     """
-    word, _, rest = food_text.lower().partition(" ")
-    match = dataset.resolve_food(rest)
-    food = match.food
     if food is None or food.provider != "usda" or food.source_id not in AS_IS:
         return None
-    if word not in {p.qualifier for p in food.portions if p.qualifier}:
-        return None
-    return food, word, match.convention
+    word = food_text.lower().partition(" ")[0]
+    return word if word in {p.qualifier for p in food.portions if p.qualifier} else None
 
 
 def _as_convention(outcome):
@@ -734,18 +734,17 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
                 f"no food with key {food_key!r} in the reference dataset",
             )
         food = rec
+        if qualifier is None:
+            qualifier = _said_state(food, parsed.food_text)
         if unit is None:
             unit = "piece"        # count default, mirroring the confident-match path
     elif parsed.food_text:
         match = dataset.resolve_food(parsed.food_text)
-        if not match.confident and qualifier is None:
-            said_state = _said_state(dataset, parsed.food_text)
-            if said_state is not None:
-                food, word, convention = said_state
-                out = convert(parsed.amount, unit or "piece", to_unit, food=food,
-                              dataset=dataset, size=parsed.size, package=package,
-                              qualifier=word)
-                return _as_convention(out) if convention else out
+        if not match.candidates and qualifier is None:
+            rest = dataset.resolve_food(parsed.food_text.partition(" ")[2])
+            state = _said_state(rest.food, parsed.food_text)
+            if state is not None:
+                match, qualifier = rest, state
         # A bare cooking word ("flour", "milk") is ambiguous as DATA and
         # unambiguous as LANGUAGE; the answer is stamped as that assumption.
         if match.convention:
