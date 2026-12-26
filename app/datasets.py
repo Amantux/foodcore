@@ -592,10 +592,41 @@ def _another_meat(query: set[str], row: tuple[str, ...]) -> bool:
     return bool((_ANIMALS | {"breaded"}) & set(row) - query)
 
 
+#: Words that make the named food without its meat.
+_MEATLESS = frozenset({"vegetarian", "vegan", "meatless", "veggie"})
+_JOINS = frozenset({"and", "with", "in"})
+#: Foods that change what somebody can eat, so a row may not add one silently.
+_ADDED_FOODS = frozenset({"soy", "soya", "hazelnut", "almond", "peanut"})
+#: Names that already say soy.
+_SOY_NAMES = frozenset({"silk", "tamari"})
+
+
+def _another_food(query: set[str], description: str) -> bool:
+    """True when the row's first segment joins two foods and the query leaves
+    one out: "ham roll" is not "Ham and cheese loaf or roll". Beside an "and" only
+    the two words it joins are asked for; before a "with" or "in", all of them.
+    Also true of a meatless version nobody asked for ("meatloaf" is not
+    "Vegetarian meatloaf"), and of soy or a nut anywhere in the row ("cherry
+    yogurt" is not the soy one)."""
+    # In brackets is a note about the first food, not a second one.
+    plain = re.sub(r"\([^)]*\)", " ", description)
+    words = set(tokenise(plain))
+    if (_MEATLESS & words) - query:
+        return True
+    if (_ADDED_FOODS & words) - query and not _SOY_NAMES & query:
+        return True
+    head = tokenise(plain.split(",")[0])
+    joined = {word for i, joint in enumerate(head) if joint in _JOINS
+              for word in head[max(0, i - 1) if joint == "and" else 0:i + 2]}
+    return bool(joined - _JOINS - query)
+
+
 def _name_score(q: tuple[str, ...], description: str) -> int:
     """How well a name that contains every token of `q` is named by them."""
     query = set(q)
     head = set(tokenise(description.split(",")[0]))
+    if _another_food(query, description):
+        return _SCORE_ANYWHERE
     if query == head:
         return _SCORE_HEAD_EXACT
     if _unasked_state(query, description) or _another_meat(query, tokenise(description)):
