@@ -493,10 +493,12 @@ def test_raw_and_cooked_rice_are_different_foods(export):
     assert "raw" in raw.states and "cooked" in cooked.states
 
 
-def test_bare_rice_refuses_to_pick_raw_or_cooked(dataset):
+def test_bare_rice_is_raw_by_a_convention_that_says_so(dataset):
+    """Raw and cooked still never merge. The bare word takes the raw row from
+    the reviewed table, says it did, and still offers the cooked one."""
     match = dataset.resolve_food("rice")
-    assert not match.confident
-    assert match.food is None
+    assert match.confident and match.food.source_id == RICE_RAW
+    assert "RAW" in match.convention
     ids = {rec.source_id for rec, _ in match.candidates}
     assert {RICE_RAW, RICE_COOKED} <= ids
     # The refusal must carry what settles it for a human.
@@ -513,7 +515,7 @@ def test_naming_the_state_resolves_it(dataset, query, fdc_id):
 
 
 def test_dry_and_cooked_oats_also_stay_apart(dataset):
-    assert not dataset.resolve_food("oats").confident
+    assert dataset.resolve_food("oats").convention
     assert dataset.resolve_food("dry oats").confident
     # "cooked with water (…)" is a phrase, not a name part, so this is offered
     # rather than assumed — as it always was against the shipped dataset, which
@@ -554,8 +556,9 @@ def test_partial_coverage_is_not_a_match(dataset):
     assert dataset.resolve_food("unicorn tenderloin").candidates == ()
 
 
-def test_sugar_without_a_qualifier_is_ambiguous(dataset):
-    assert not dataset.resolve_food("sugar").confident
+def test_sugar_without_a_qualifier_is_granulated_by_convention(dataset):
+    match = dataset.resolve_food("sugar")
+    assert match.food.source_id == "169655" and match.convention
     assert dataset.resolve_food("brown sugar").confident
 
 

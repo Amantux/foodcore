@@ -139,7 +139,7 @@ Everything else is private and may change without notice.
 | `FoodRow` | `key`, `name`, `provider`, `source_id` — a **candidate**, without measurements. What `search_foods` returns |
 | `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None, *, qualifier=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
 | `Portion` | one measured portion: `measure`, `size`, `qualifier`, `amount`, `gram_weight`, `grams_per_unit`, `method`, `confidence`, `source_id`, `raw_text` |
-| `FoodMatch` | `query`, `confident`, `candidates` → `((FoodRecord, score), …)`, `food` (None unless confident), `describe(limit)` |
+| `FoodMatch` | `query`, `confident`, `convention`, `candidates` → `((FoodRecord, score), …)`, `food` (None unless confident), `describe(limit)` |
 | `SourceRecord` | one dataset snapshot as **plain frozen data**: provider, dataset version, retrieved date, licence, record count, notes. `to_dict()` / `from_dict()`, and `provenance(...)` to mint a `Provenance` that cannot disagree with the snapshot it came from |
 | `build_dataset(out_path, *, sources, foods, portions, nutrients)` | write a dataset file (used by the CLI, tests, and any host with a source foodcore has no adapter for). Returns row counts **counted from the finished file**, so rows that collapsed on a primary key are reported as one — compare them against what you passed in. Raises `DatasetError` for a bad destination, `ValueError` for a bad row |
 | `rule_version(kind)`, `RULE_EPOCH`, `__version__`, `DATASET_SCHEMA_VERSION` | versioning (see below) |
@@ -154,10 +154,18 @@ Two ways to get from a name to a food, and they are not interchangeable:
   a match is confident only when it is a dataset key, a provider id, or its
   words name the food and beat the runner-up by a wide margin. Being the only
   row that contains the words is not enough: "whole oats" appears only in a
-  branded breakfast cereal, and comes back as a candidate, not an answer. So `"rice"` comes back
-  `confident=False` with raw rice and cooked rice as candidates (185 g vs 158 g
-  per cup), while `"cooked rice"` resolves. Check `confident` before using
-  `.food`; show `describe()` when you cannot.
+  branded breakfast cereal, and comes back as a candidate, not an answer. Check
+  `confident` before using `.food`; show `describe()` when you cannot.
+
+  Two reviewed tables in `foodcore.rules.household_v1` come first. A listed
+  cooking word names its usual food: `"flour"` is white wheat flour, `"rice"` is
+  raw long-grain. The match then carries the reason in `convention`, and the
+  alternatives stay in `candidates`. **The weight is measured but the choice of
+  food is assumed**, so show `convention` where the difference matters, or treat
+  a match that has one as unconfirmed. (`convert_text` stamps such answers
+  `inferred`, confidence 0.6; `convert` only sees the food you pass it.) A listed
+  trap, such as `"boiled chicken"`, which only chicken feet match, is never
+  confident.
 
 `FoodRow` vs `FoodRecord` is a real distinction, not duplication: a `FoodRecord`
 whose `portions` is empty means *this food publishes no portions*, and a
@@ -245,7 +253,7 @@ a name matches several distinct foods. Branch on all of them:
 
 | `reason` | Means |
 |---|---|
-| `qualifier_required` | the food publishes this measure only *prepared*, and the variants disagree materially (onion `cup, chopped` 160 g vs `cup, sliced` 115 g). `options` carry the variants as `ReaskOption`s — `value` the exact `qualifier=` to re-ask with; `food_record(key).qualified_portions(measure)` is the deeper enumeration |
+| `qualifier_required` | the food publishes this measure only *prepared*, and no as-is state is known for it (onion `cup, chopped` 160 g vs `cup, sliced` 115 g). `options` carry the variants as `ReaskOption`s — `value` the exact `qualifier=` to re-ask with; `food_record(key).qualified_portions(measure)` is the deeper enumeration |
 | `size_required` | published only by size (small/medium/large). `options` carry the sizes a re-ask can answer — `value` the exact `size=`; `sized_portions(measure)` enumerates the published ones |
 | `no_portion_data` | genuinely absent from the dataset |
 | `ambiguous_food` | `convert_text`'s matcher found several distinct foods and refused to pick. `options` carry the candidates; each `value` is the food key you can hand to `food_record(key)`, `portion_grams(key, …)` — or straight back to `convert_text(..., food_key=key)`, which finishes the conversion in one call. A key in no dataset refuses `unknown_food` naming the key, never a fallback to the text |
@@ -308,7 +316,7 @@ it. An ORM base class here would drag SQLAlchemy into every consumer.
 | Epoch | What changed |
 |---|---|
 | 1 | Initial release. |
-| 2 | `convert`: a measure the dataset publishes only prepared ("cup, sifted" / "cup, unsifted") refuses with `qualifier_required` in both directions, as `portion_grams` always did, instead of deriving a figure from another measure; a density comes from the published measure nearest the one asked for (millilitres, litres and fluid ounces keep the largest). `resolve_food`: a lone candidate must clear the same evidence floor as any other. Nutrition, allergen and dietary output is unchanged; the epoch is shared. |
+| 2 | `convert`: a measure the dataset publishes only prepared ("cup, sifted" / "cup, unsifted") refuses with `qualifier_required` in both directions, as `portion_grams` always did, instead of deriving a figure from another measure. Both now assume the state before a kitchen step for three foods (powdered sugar unsifted, whipping creams fluid), at confidence 0.6, method `inferred`, with `?assumed=unsifted` in `source_id`. A density comes from the published measure nearest the one asked for (millilitres, litres and fluid ounces keep the largest). `resolve_food`: a lone candidate must clear the same evidence floor as any other, and reviewed cooking words and traps are applied first. Nutrition, allergen and dietary output is unchanged; the epoch is shared. |
 
 Dataset schema history:
 

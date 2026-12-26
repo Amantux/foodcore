@@ -72,6 +72,30 @@ LEDGER = [
     ),
     Regression(
         pr="#56",
+        idea="reviewed traps",
+        invariant=(
+            "a phrase whose only confident match was read by hand and found to "
+            "be another food is never confident again"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_reviewed_trap_is_refused_with_choices"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="an assumed state says so",
+        invariant=(
+            "a plain name answered in its as-is state names the assumption in "
+            "provenance, at lowered confidence, and a stated one wins"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_plain_name_takes_the_as_is_state_and_says_so"
+        ),
+    ),
+    Regression(
+        pr="#56",
         idea="convert and portion_grams agree",
         invariant=(
             "a measure published only prepared is refused with its choices by "

@@ -12,10 +12,16 @@ bare words cooks actually write to the specific reference food they mean.
 **It is an assumption, and it is labelled as one.** Every resolution through
 this table carries ``method="inferred"`` and a confidence well below a direct
 match, because "flour means wheat flour" is a cultural convention, not a
-measurement. A caller that wants no conventions gets none: the table is only
-consulted when the matcher has already failed to find a confident answer, so an
-explicit "arrowroot flour" still resolves to arrowroot flour and never comes
-near this file.
+measurement. Only the exact phrases below are covered, so "arrowroot flour"
+still resolves to arrowroot flour and never comes near this file. A phrase that
+IS listed wins over the matcher: the row was chosen by hand, and "vegetable oil"
+otherwise names a palm kernel oil. ``Dataset.resolve_food`` applies the table
+and says so in ``FoodMatch.convention``; a caller that wants no conventions
+ignores a match that carries one.
+
+Two smaller reviewed tables sit beside it. ``REFUSED_NAMES`` lists phrases the
+matcher would answer confidently with the wrong food. ``AS_IS`` says which
+published state a food is in before a kitchen step changes it.
 
 **The convention encoded here is Anglo-American home cooking**, because that is
 what the recipe corpus these apps import is written in. "Flour" is wheat;
@@ -33,6 +39,8 @@ differ by release and by data-type filter, and a missing row must degrade to
 "no household default" rather than to an error.
 """
 from __future__ import annotations
+
+from ..units import tokenise
 
 #: Bumped whenever a mapping changes meaning. Reaches Provenance.version, so a
 #: stored conversion can be traced to the assumption that produced it.
@@ -164,7 +172,9 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
     "parmesan": ("171247", "Cheese, parmesan, grated",
                  "recipes call for it grated, which is how it is measured"),
     "mozzarella": ("170845", "Cheese, mozzarella, whole milk", "whole milk is the default"),
-    "cheddar": ("170899", "Cheese, cheddar, sharp, sliced", "the common supermarket block"),
+    "cheddar": ("173414", "Cheese, cheddar",
+                "the block; its cup is published shredded, diced and melted, so "
+                "a cup still asks which. The sliced row has no cup at all"),
 
     # --- eggs ---
     "egg": ("171287", "Egg, whole, raw, fresh", "whole and raw unless stated"),
@@ -221,12 +231,32 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
     "dehydrated onions": ("170002", "Onions, dehydrated flakes", "the only dehydrated row"),
     "scallions": ("170005", "Onions, spring or scallions (includes tops and bulb), raw",
                   "named in the description"),
+    "green onions": ("170005", "Onions, spring or scallions (includes tops and bulb), raw",
+                     "the American name for the same plant"),
+    "raw cashews": ("170162", "Nuts, cashew nuts, raw",
+                    "exact; USDA publishes no cup weight for them"),
     "fresh dill": ("172233", "Dill weed, fresh", "the leaf; dried is filed under Spices"),
     "kimchi": ("170392", "Cabbage, kimchi", "exact"),
     "ghee": ("171314", "Butter, Clarified butter (ghee)", "named in the description"),
     "cumin": ("170923", "Spices, cumin seed",
               "the only cumin row; its spoon weights are for whole seed, so "
               "the qualifier rule still asks"),
+
+    # --- names whose confident match was a different product ---
+    "soy sauce": ("174277", "Soy sauce made from soy and wheat (shoyu)",
+                  "the ordinary bottle; the matcher preferred a reduced-sodium one"),
+    "hazelnuts": ("170581", "Nuts, hazelnuts or filberts",
+                  "the shop nut; the matcher preferred a wild beaked species"),
+    "potato chips": ("169677", "Snacks, potato chips, plain, salted",
+                     "plain and salted; the matcher preferred a reduced-fat, "
+                     "unsalted one"),
+    "dry grated parmesan": ("171247", "Cheese, parmesan, grated",
+                            "the matcher preferred a reduced-fat one"),
+    "cooked macaroni": ("169737", "Pasta, cooked, enriched, without added salt",
+                        "a pasta shape; the matcher preferred vegetable macaroni"),
+    "plain cooked pasta": ("169737", "Pasta, cooked, enriched, without added salt",
+                           "dried pasta, cooked; the matcher preferred "
+                           "fresh-refrigerated"),
 
     # --- a cook's word that already contains the preparation ---
     "shredded cheddar": ("173414", "Cheese, cheddar",
@@ -246,6 +276,52 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
                     "distinction matters more than the ambiguity"),
     "cooked pasta": ("169751", "Pasta, cooked, enriched", "same reasoning as cooked rice"),
 }
+
+
+#: phrase -> (FDC ids to offer instead, why the confident match was wrong)
+#:
+#: Found by reading every confident match over 633 ingredient names and 30
+#: modifiers whose USDA name says something the phrase does not. Matched on
+#: tokens, so word order and plurals do not matter. A stricter general rule
+#: was measured and lost more right answers (red lentils, cayenne pepper) than
+#: it removed wrong ones.
+_DRY_MILK = ("173454", "170877")
+REFUSED_NAMES: dict[str, tuple[tuple[str, ...], str]] = {
+    "dried milk": (_DRY_MILK, "matched dried buttermilk; whole and nonfat dry milk differ"),
+    "powdered milk": (_DRY_MILK, "matched a dessert topping; whole and nonfat differ"),
+    "boiled chicken": (("171451",), "matched chicken feet"),
+    "sweetened cherries": ((), "matched dried cherries; canned ones are sweetened too"),
+    "sweetened mango": ((), "matched dried mango"),
+    "dried walnuts": (("170187",), "matched black walnuts, not the common English ones"),
+    "dried mushrooms": ((), "matched shiitake; the phrase names no species"),
+    "salted cabbage": ((), "matched mustard cabbage, a different vegetable"),
+    "ground sausage": ((), "matched chorizo"),
+    "canned spaghetti": ((), "matched one with meatballs"),
+    "mustard seed": ((), "matched ground mustard; whole seeds weigh more a spoon"),
+    "frozen peaches": ((), "matched sweetened ones; most are sold unsweetened"),
+    "frozen apricots": ((), "matched sweetened ones; the phrase does not say so"),
+    "sliced frozen strawberries": (("168173",), "matched sweetened ones"),
+}
+_REFUSED_TOKENS = {frozenset(tokenise(name)): ids
+                   for name, (ids, _why) in REFUSED_NAMES.items()}
+
+#: FDC id -> (the qualifier the food carries before a kitchen step, why)
+#:
+#: Only for one food measured before and after whipping or sifting, which a
+#: recipe names when it means it. NOT for cut size (chopped, sliced), packing
+#: (brown sugar) or cooking: there the plain word does not say which.
+AS_IS: dict[str, tuple[str, str]] = {
+    "169656": ("unsifted", "powdered sugar is scooped as bought unless 'sifted' is said"),
+    "170859": ("fluid", "heavy cream is measured as poured unless 'whipped' is said"),
+    "170858": ("fluid", "light whipping cream, the same"),
+}
+
+
+def refused_name(food_text: str) -> tuple[str, ...] | None:
+    """FDC ids to offer for a phrase the matcher must not answer, or None if
+    the phrase is not one of them. An empty tuple means "refuse, and offer only
+    what the matcher found"."""
+    return _REFUSED_TOKENS.get(frozenset(tokenise(food_text)))
 
 
 def household_source_id(food_text: str) -> str | None:

@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass
 from fractions import Fraction
 
-from .datasets import Dataset, FoodRecord
+from .datasets import Dataset, FoodRecord, assumed_ref, only_as
 from .provenance import (
     MAX_PROVENANCE_FIELD_LEN,
     Provenance,
@@ -37,6 +37,7 @@ from .provenance import (
     Unresolved,
     bounded_ref,
 )
+from .rules.household_v1 import AS_IS
 from .units import (
     COUNT_UNITS,
     MASS_G,
@@ -90,6 +91,7 @@ CONF_PHYSICAL = 1.0           # definitional
 CONF_PACKAGE_DECLARED = 0.95  # a manufacturer's own net weight
 CONF_PORTION_DIRECT = 0.9     # a measured portion row for exactly this unit
 CONF_PORTION_DERIVED = 0.8    # density derived from a portion in another volume unit
+CONF_AS_IS = 0.6              # published only prepared; the as-is state was assumed
 CONF_COUNT_SIZED = 0.55       # "3 medium onions" — size word matched the data
 CONF_COUNT_UNSIZED = 0.4      # "1 onion" — no size given, a convention was used
 CONF_MASS_TO_COUNT = 0.35     # "1.5 lb of oranges is about 5 oranges"
@@ -172,8 +174,9 @@ def _physical(amount: float, from_unit: str, to_unit: str) -> Resolved | None:
 # --- (b) ingredient-dependent volume <-> mass -------------------------------
 
 def _grams_per_volume(unit: str, food: FoodRecord, *,
-                      qualifier: str | None = None) -> tuple[float, str, float] | Unresolved:
-    """Grams in ONE `unit` of `food`: (grams, portion_id, confidence).
+                      qualifier: str | None = None
+                      ) -> tuple[float, str, float, str] | Unresolved:
+    """Grams in ONE `unit` of `food`: (grams, portion_id, confidence, method).
 
     Both directions (cup -> g and g -> cup) come through here, so they cannot
     disagree about the weight or about when to refuse.
@@ -182,7 +185,12 @@ def _grams_per_volume(unit: str, food: FoodRecord, *,
     # row it names first. None keeps the unqualified-only match.
     direct = food.portion(unit, qualifier=qualifier)
     if direct is not None and direct.grams_per_unit > 0:
-        return (direct.grams_per_unit, direct.source_id, CONF_PORTION_DIRECT)
+        return (direct.grams_per_unit, direct.source_id, CONF_PORTION_DIRECT,
+                "calculated")
+    # Nothing said, and the food has a reviewed as-is state: cream as poured.
+    as_is = food.as_is_portion(unit) if qualifier is None else None
+    if as_is is not None and as_is.grams_per_unit > 0:
+        return (as_is.grams_per_unit, assumed_ref(as_is), CONF_AS_IS, "inferred")
     # Before any density: when the asked-for measure IS published, but only
     # prepared, a figure derived from some other measure answers a question the
     # dataset says is under-specified. `Dataset.portion_grams` refuses here too.
@@ -192,8 +200,7 @@ def _grams_per_volume(unit: str, food: FoodRecord, *,
         # (115 g) and nothing else. Picking one is a 39% silent error.
         return Unresolved(
             "qualifier_required",
-            f'{food.description} publishes "{unit}" only as '
-            f"{', '.join(quals)}; these differ materially, so say which",
+            only_as(food.description, unit, quals),
             options=tuple(ReaskOption("qualifier", q, q) for q in quals),
         )
     # A NAMED qualifier skips the density fallback: deriving from density
@@ -206,7 +213,8 @@ def _grams_per_volume(unit: str, food: FoodRecord, *,
             f"so {unit} cannot be weighed",
         )
     g_per_ml = near.grams_per_unit / VOLUME_ML[near.measure]
-    return (VOLUME_ML[unit] * g_per_ml, near.source_id, CONF_PORTION_DERIVED)
+    return (VOLUME_ML[unit] * g_per_ml, near.source_id, CONF_PORTION_DERIVED,
+            "calculated")
 
 
 def _volume_to_grams(amount: float, unit: str, food: FoodRecord,
@@ -215,8 +223,8 @@ def _volume_to_grams(amount: float, unit: str, food: FoodRecord,
     got = _grams_per_volume(unit, food, qualifier=qualifier)
     if isinstance(got, Unresolved):
         return got
-    grams, pid, conf = got
-    return (amount * grams, _dataset_prov(dataset, food, pid, "calculated", conf))
+    grams, pid, conf, method = got
+    return (amount * grams, _dataset_prov(dataset, food, pid, method, conf))
 
 
 # --- (d) counts and size words ----------------------------------------------
@@ -364,8 +372,8 @@ def convert(amount: float, unit: str, to_unit: str, *,
         per_unit = _grams_per_volume(dst, food, qualifier=qualifier)
         if isinstance(per_unit, Unresolved):
             return per_unit
-        unit_grams, pid, conf = per_unit
-        prov = _dataset_prov(dataset, food, pid, "calculated",
+        unit_grams, pid, conf, method = per_unit
+        prov = _dataset_prov(dataset, food, pid, method,
                              min(gprov.confidence, conf))
         return Resolved(grams / unit_grams, dst, prov)
     if dst_kind == "count":
@@ -477,14 +485,16 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
             per_unit = _grams_per_volume(dst, food, qualifier=qualifier)
             if isinstance(per_unit, Unresolved):
                 return per_unit
-            unit_grams, _pid, conf = per_unit
+            unit_grams, row, conf, method = per_unit
+            if method == "inferred":      # an assumed state must stay visible
+                pid = bounded_ref(f"{pid}+{food.source_id}#{row}", "combined", 2)
             # The version slot has carried the package's LABEL here since
             # v0.2.4, which is kept so stored values do not change — but a
             # package with no label left it empty, and Provenance refuses an
             # empty version, so this one path raised. No label: our own rule
             # version, as every other path in this function stamps.
             return Resolved(grams / unit_grams, dst,
-                            _prov(declared_by, pid, retrieved, "calculated",
+                            _prov(declared_by, pid, retrieved, method,
                                   bounded_ref(package.label or CONVERT_VERSION,
                                               "package"),
                                   min(CONF_PACKAGE_DECLARED, conf),
@@ -607,25 +617,24 @@ def parse_quantity(text: str) -> ParsedQuantity:
     return ParsedQuantity(amount=amount, unit=unit, size=size, food_text=food_text)
 
 
-def _household_food(dataset: Dataset, food_text: str):
-    """The food a cook's bare word conventionally means, with its rule note.
+def _said_state(dataset: Dataset, food_text: str) -> tuple[FoodRecord, str, str] | None:
+    """(food, qualifier, convention) for "sifted powdered sugar", or None.
 
-    Returns None when the word is not one of the conventions, or when the
-    convention names a food this dataset does not contain — releases differ, and
-    a missing row must degrade to "no default", never to an error.
+    Only a leading word, and only a state published for a food in ``AS_IS``.
+    "Heavy cream, whipped" is left alone: after a comma it is an instruction
+    for later, and the cup was measured before whipping.
     """
-    from .rules.household_v1 import household_note, household_source_id
-
-    source_id = household_source_id(food_text)
-    if not source_id:
+    word, _, rest = food_text.lower().partition(" ")
+    match = dataset.resolve_food(rest)
+    food = match.food
+    if food is None or food.provider != "usda" or food.source_id not in AS_IS:
         return None
-    record = dataset.food_by_source_id(source_id)
-    if record is None:
+    if word not in {p.qualifier for p in food.portions if p.qualifier}:
         return None
-    return record, household_note(food_text)
+    return food, word, match.convention
 
 
-def _as_convention(outcome, note: str):
+def _as_convention(outcome):
     """Re-stamp a resolved value as an inferred one.
 
     The WEIGHT is still measured; the IDENTIFICATION is a convention, and the
@@ -668,8 +677,8 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
     """Resolve a written quantity ('2 cups flour') into `to_unit`.
 
     Food resolution is the dataset's confidence-tiered matcher, and a LOW match
-    refuses with the candidates rather than picking the first row — which is how
-    '1 cup rice' stays unresolved while '1 cup cooked rice' resolves.
+    refuses with the candidates rather than picking the first row. A reviewed
+    cooking word ('1 cup rice') takes its usual food, stamped ``inferred``.
 
     **But only when the food actually matters.** Pounds to grams is the 1959
     yard-and-pound agreement, true of flour and feathers alike; millilitres to
@@ -729,32 +738,33 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
             unit = "piece"        # count default, mirroring the confident-match path
     elif parsed.food_text:
         match = dataset.resolve_food(parsed.food_text)
-        # Only when the catalogue could not decide: a bare cooking word
-        # ("flour", "milk") is ambiguous as DATA and unambiguous as LANGUAGE.
-        # Consulted strictly after the matcher, so an explicit "arrowroot
-        # flour" resolves on its own merits and never reaches the convention.
-        if not match.confident:
-            household = _household_food(dataset, parsed.food_text)
-            if household is not None:
-                food, convention = household
-                if unit is None:
-                    unit = "piece"
-                if unit is None:
-                    return Unresolved("unknown_unit", f'no unit found in "{text}"')
-                out = convert(parsed.amount, unit, to_unit, food=food,
+        if not match.confident and qualifier is None:
+            said_state = _said_state(dataset, parsed.food_text)
+            if said_state is not None:
+                food, word, convention = said_state
+                out = convert(parsed.amount, unit or "piece", to_unit, food=food,
                               dataset=dataset, size=parsed.size, package=package,
-                              qualifier=qualifier)
-                # "shredded cheddar" already says which: when the written words
-                # contain exactly one of the choices, that IS the answer.
-                if not out.resolved and out.reason == "qualifier_required":
-                    words = set(tokenise(parsed.food_text))
-                    said = [o.value for o in out.options
-                            if set(tokenise(o.value)) <= words]
-                    if qualifier is None and len(said) == 1:
-                        out = convert(parsed.amount, unit, to_unit, food=food,
-                                      dataset=dataset, size=parsed.size,
-                                      package=package, qualifier=said[0])
-                return _as_convention(out, convention)
+                              qualifier=word)
+                return _as_convention(out) if convention else out
+        # A bare cooking word ("flour", "milk") is ambiguous as DATA and
+        # unambiguous as LANGUAGE; the answer is stamped as that assumption.
+        if match.convention:
+            unit = unit or "piece"
+            out = convert(parsed.amount, unit, to_unit, food=match.food,
+                          dataset=dataset, size=parsed.size, package=package,
+                          qualifier=qualifier)
+            # "shredded cheddar" already says which: when the written words
+            # contain exactly one of the choices, that IS the answer.
+            if (not out.resolved and out.reason == "qualifier_required"
+                    and qualifier is None):
+                words = set(tokenise(parsed.food_text))
+                said = [o.value for o in out.options
+                        if set(tokenise(o.value)) <= words]
+                if len(said) == 1:
+                    out = convert(parsed.amount, unit, to_unit, food=match.food,
+                                  dataset=dataset, size=parsed.size,
+                                  package=package, qualifier=said[0])
+            return _as_convention(out)
         if not match.candidates:
             return Unresolved(
                 "unknown_food",
