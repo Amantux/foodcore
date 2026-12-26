@@ -776,8 +776,8 @@ def test_an_entry_inherits_nothing_it_already_says():
     rules = allergen_ruleset()
     own, _ = build_phrase_index(rules.phrases)
     entries, _ = _index_for(rules)
-    for key, (phrase, entry) in entries.items():
-        mine = own[key][1]
+    for key, (phrase, mine) in own.items():
+        entry = entries[key][1]
         said = {(h.allergen, h.state) for h in mine}
         for hit in entry.hits[len(mine):]:
             assert not said & {(hit.allergen, "contains"), (hit.allergen, hit.state)}, phrase

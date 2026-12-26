@@ -39,9 +39,9 @@ from .allergens import (
     SensitivityProfile,
     build_phrase_index,
     explained,
-    match_phrases,
     quoted,
-    tokenize,
+    read_names,
+    words_of,
 )
 from .provenance import Provenance, bounded_ref
 from .rules import DietaryRuleset, dietary_ruleset
@@ -333,6 +333,11 @@ def _provenance(ruleset: DietaryRuleset, rule_id: str, kind: str) -> Provenance:
 class _Scan:
     label: str
     hits: list[tuple[str, str]] = field(default_factory=list)  # (class, phrase)
+    unscreened: tuple[str, ...] = ()
+
+
+def _classes(value: object) -> set[str]:
+    return set(value)  # type: ignore[call-overload]
 
 
 def _scan(
@@ -345,10 +350,14 @@ def _scan(
     label = f"{path} → {ing.text}" if path else ing.text
     scan = _Scan(label=label)
     index, max_words = _index_for(ruleset)
-    matches, _leftover = match_phrases(tokenize(ing.text), index, max_words)
+    matches, also = read_names(ing.text, words_of(ing.text), index, max_words, says=_classes)
     for match in matches:
         for cls in match.value:  # type: ignore[attr-defined]
             scan.hits.append((cls, match.phrase))
+    for how, why in also.items():
+        other, _ = read_names(ing.text, words_of(ing.text, how), index, max_words, how, says=_classes)
+        if {c for m in other for c in m.value} - {c for c, _ in scan.hits}:  # type: ignore[attr-defined]
+            scan.unscreened += (why,)
     scans = [scan]
     for component in ing.components:
         scans.extend(_scan(component, ruleset, path=label))
@@ -466,7 +475,7 @@ def screen_diets(
         # Lines we could not screen are `unknown` for every diet that got no
         # other evidence from them — the dietary mirror of the allergen rule.
         for scan in scans:
-            reasons = unscreened.get(scan.label, ())
+            reasons = dict.fromkeys((*unscreened.get(scan.label, ()), *scan.unscreened))
             if not reasons or scan.label in lines_with_conflict:
                 continue
             for reason in reasons:

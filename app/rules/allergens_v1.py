@@ -42,7 +42,7 @@ says so, so a UI can explain it.
 """
 from __future__ import annotations
 
-VERSION = "allergens/2026.12.1"
+VERSION = "allergens/2026.12.2"
 LICENSE = "CC0-1.0"
 # When this rule data was last reviewed against its sources. Recorded on every
 # piece of evidence as the provenance `retrieved` field.
@@ -246,6 +246,19 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
+# Fruits that may be sold dried with sulphur dioxide, by name, so that "dried
+# apple" says what "dried fruit" does. Health Canada lists "dried fruits and
+# vegetables, such as apricots, coconut and raisins, mango" among foods that often
+# contain sulphites ("Sulphites - Priority allergens"). UK SI 1995/3187, Schedule 2
+# Part B, sets a maximum for dried peaches, grapes, prunes and figs, for bananas,
+# for apples and pears, and for "other" dried fruits, which pineapple and the
+# berries fall under: they may be treated, and the note does not say how often.
+DRIED_FRUIT: tuple[str, ...] = (
+    "apple", "pear", "banana", "peach", "nectarine", "plum", "grape", "fig",
+    "pineapple", "cherry", "cranberry", "strawberry", "raspberry", "blueberry",
+    "blackberry", "kiwi", "melon",
+)
+
 # Terms that USUALLY but not always carry the allergen. These can only ever
 # produce `may_contain`: never a `contains`, and never a clearance.
 MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -406,6 +419,13 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("balsamic vinegar", "commonly sulfited"),
         ("dried apricots", "commonly sulfited"),
         ("dried fruit", "commonly sulfited"),
+        *((f"dried {fruit}", "dried fruit is commonly sulfited") for fruit in DRIED_FRUIT),
+        # Health Canada's list, quoted above DRIED_FRUIT, names raisins and coconut.
+        ("raisins", "dried fruit is commonly sulfited"),
+        ("sultanas", "dried fruit is commonly sulfited"),
+        ("currants", "dried fruit is commonly sulfited"),
+        ("dried coconut", "dried coconut may be treated with sulphur dioxide"),
+        ("desiccated coconut", "dried coconut may be treated with sulphur dioxide"),
         ("cider", "commonly sulfited"),
     ),
 }
@@ -576,6 +596,9 @@ OPAQUE_TERMS: tuple[str, ...] = (
     "hot cross buns", "malt loaf", "yorkshire pudding", "yorkshire puddings",
     "black pudding", "hummous", "humous", "worcester sauce", "tempura",
     "gnocchi", "seafood", "fried chicken",
+    # Products, and not the harmless words they are made of: dry roasted nuts are
+    # often dusted with flour, and dry ginger is a drink.
+    "overnight oats", "dry roasted", "dry ginger",
 )
 
 # Words that say something was done to the food or put round it, without saying
@@ -596,7 +619,7 @@ FORM_OR_UNIT_WORDS: tuple[str, ...] = ("stick", "cup")
 # The same, but only at the end of a name and spelled just so: a "steak slice",
 # a "chicken cube", a "lemon drizzle", "rice thins", "potato skins". "Chicken
 # slices" are chicken, and "beef cubes" are beef.
-FORMS_AT_THE_END: tuple[str, ...] = ("slice", "cube", "drizzle", "thins", "skins")
+FORMS_AT_THE_END: tuple[str, ...] = ("slice", "cube", "chunk", "drizzle", "thins", "skins")
 
 # A heading in front of the food it groups: "Nuts, almonds". Its `may_contain` is
 # about unnamed ones, so it is dropped when one is named and none of

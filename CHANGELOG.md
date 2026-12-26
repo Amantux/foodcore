@@ -2,6 +2,49 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
+## 0.3.2 (unreleased)
+
+### Allergens and diets
+
+- **Safety: punctuation no longer joins two foods into one.** "1 cup rice, milk"
+  was read as rice milk and "butter, beans" as butter beans, so milk was reported
+  as nothing found. The same went for "coconut, oil", "chickpeas, flour" and any
+  listed name, with a comma, "&", "/", a bracket, a tab, two spaces or a new line in it:
+  only a space, an apostrophe or a tight hyphen may stand inside a name. USDA writes
+  one food that way too, so the line is now `unknown` for whatever is not named,
+  and says "may be one food or more than one". Names in the other order ("milk,
+  coconut") and notes after a name ("rice milk, unsweetened") keep their answers.
+  No verdict got weaker. **Screen stored recipes again** if a clear answer is kept.
+
+- **Safety: "200 grams flour" is wheat flour.** It was read as gram flour, which is
+  chickpea, and was clear of wheat and gluten. After an amount, or written "grams",
+  it is the unit. "Gram flour" and "200 g gram flour" are still chickpea flour, and
+  where it could be either ("a gram flour") the line is `unknown`. "2 glasses
+  noodles" had the same fault.
+- **A word in front no longer breaks up a longer name.** "Dried egg noodles" and
+  "fried fish sticks" were only possibly wheat, and "wild rice cracker" was clear
+  of soy: "dried egg" and "wild rice" were matched first.
+- **Ordinary notes no longer leave a line "not fully read".** "Plus" was on the
+  list of harmless words but looked up as "plu"; lengthways and this had
+  the same fault. Added: at, temp, least, packed, firmly, loosely,
+  lightly, heaped, inch, chunks, removed, stems, dry, patted, frying, greasing,
+  dusting, squeezed, soaked, overnight, shaken, well, picked, finish, adjust and
+  rough; and, only as whole phrases, "zest and juice", "juice and zest", "leaves
+  only", "leaves picked", "trimmings removed" and "see note". These lines go from `unknown` to nothing
+  found; nothing that was `contains` or `may_contain` changed.
+- **Where such a word is part of the food, the line stays `unknown`**: overnight
+  oats, dry roasted nuts, dry ginger, meat or fish chunks ("chicken, cut into
+  chunks" is read), a name ending in "chunk", and "dry mango" or "mango, dried",
+  because dried mango may contain sulfites. "Trimmings" are read after a fish
+  only. "Scraps", "for the sauce" and "for the topping" stay `unknown` too.
+
+- **Dried fruit by name may contain sulfites**, as "dried fruit", dried mango and
+  dried apricots already did: apple, pear, banana, peach, nectarine, plum, grape,
+  fig, pineapple, cherry, kiwi, melon and the berries. So may raisins, sultanas,
+  currants, and dried and desiccated coconut. Sources are in the rules.
+
+Rule versions: `allergens/2026.12.2`, `dietary/2026.12.2`, `text/2026.12.1`.
+
 ## 0.3.1 (2026-12-26)
 
 British and other everyday names. No weight changes for a food you already
