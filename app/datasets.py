@@ -898,7 +898,7 @@ class Dataset:
             return []
         limit = max(1, int(limit))
         if "," in needle:
-            return self._names_containing(needle, limit, self._ruled_out(needle))
+            return self._names_containing(needle, limit, None)
         source_id = household_source_id(needle)
         reviewed = self._usda_foods(
             ((source_id,) if source_id else ()) + name_choices(needle)

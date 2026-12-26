@@ -108,12 +108,13 @@ def test_beef_bacon_is_not_a_snack_of_beef_and_bacon(shipped_dataset):
         assert match.candidates[0][0].description.startswith("Beef, cured, breakfast strips")
 
 
-def _tiny(tmp_path, name):
+def _tiny(tmp_path, *names):
     path = str(tmp_path / "x.sqlite")
     build_dataset(path, sources=[SourceRecord(
         provider="usda", dataset_version="t", retrieved_at="2025-04-01",
-        license="CC0-1.0", record_count=1)],
-        foods=[{"key": "usda:1", "name": name, "provider": "usda", "source_id": "1"}],
+        license="CC0-1.0", record_count=len(names))],
+        foods=[{"key": f"usda:{i}", "name": name, "provider": "usda", "source_id": str(i)}
+               for i, name in enumerate(names, 1)],
         portions=[], nutrients=[], builder="test")
     return load_dataset(path)
 
@@ -637,3 +638,9 @@ def test_a_frozen_row_is_not_what_meatballs_means(shipped_dataset):
     match = shipped_dataset.resolve_food("meatballs")
     assert not match.confident
     assert "Meatballs, frozen, Italian style" in _names(f for f, _ in match.candidates)
+
+
+def test_a_dropped_row_does_not_use_up_the_limit(tmp_path):
+    """Mutation-checked: the limit used to be applied before the rows were read."""
+    ds = _tiny(tmp_path, "Oat milk", "Oat milk, butter", "Oat milk, unsweetened")
+    assert _names(ds.search_foods("oat milk", 2)) == ["Oat milk", "Oat milk, unsweetened"]
