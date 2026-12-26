@@ -30,7 +30,7 @@ matches that answered before now refuse, and some weights move.
   was assumed, and is empty for an ordinary match. The list wins over the matcher:
   vegetable oil, soy sauce, hazelnuts and potato chips each named an unusual
   product before.
-- **Fourteen phrases are never confident**, because the match was another food:
+- **Eighteen phrases are never confident**, because the match was another food:
   "boiled chicken" (chicken feet), "dried milk" (buttermilk), "ground sausage"
   (chorizo) and others in `REFUSED_NAMES`.
 - **New cooking words**: shredded cheddar, cake flour, dry yeast, condensed milk,
