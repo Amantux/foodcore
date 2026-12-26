@@ -136,7 +136,7 @@ Everything else is private and may change without notice.
 | `Provenance`, `Resolved`, `Unresolved`, `ReaskOption`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate. An `Unresolved` may carry `options`: the published choices as a tuple of `ReaskOption(kind, label, value)`, each `value` the exact argument to pass back to re-ask (`kind` is `"qualifier"`, `"size"`, or `"food"`) |
 | `VocabularyError`, `SOURCES`, `METHODS`, `LICENSES` | the closed vocabularies and the error raised on a violation |
 | `load_dataset(path=None, *, allow_minimal=True)` | open the reference dataset (see below) |
-| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)` → `FoodRecord`; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
+| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)`, `food_by_source_id(id)` → `FoodRecord` or None; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
 | `FoodRow` | `key`, `name`, `provider`, `source_id` — a **candidate**, without measurements. What `search_foods` returns |
 | `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None, *, qualifier=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
 | `Portion` | one measured portion: `measure`, `size`, `qualifier`, `amount`, `gram_weight`, `grams_per_unit`, `method`, `confidence`, `source_id`, `raw_text` |
@@ -146,6 +146,22 @@ Everything else is private and may change without notice.
 | `check_dataset(path=None)`, `Finding` | validate a dataset file: one `Finding(rule_id, detail)` per problem, empty when clean. The `check` command prints the same list |
 | `rule_version(kind)`, `RULE_EPOCH`, `__version__`, `DATASET_SCHEMA_VERSION` | versioning (see below) |
 | `foodcore.convert`, `.nutrition`, `.allergens`, `.dietary` | the engines, imported lazily so `import foodcore` works without them |
+
+From the engines and rules, these names are public. Edibl or myMeal calls each of
+them, and `foodcore.test_contract` calls each one too:
+
+| Module | Public names |
+|---|---|
+| `foodcore.convert` | `convert`, `convert_text`, `PackageSize` |
+| `foodcore.rules.household_v1` | `household_source_id` |
+| `foodcore.nutrition` | `compute_recipe`, `RecipeInput`, `RecipeLine`, `RecipeNutrition`, `Composition`, `NutrientAmount`, `NUTRIENTS`, `ALGORITHM_VERSION`, `BASIS_COOKED`, `BASIS_UNSPECIFIED`, `weakest_method` |
+| `foodcore.allergens` | `screen`, `screen_text`, `allergen_ruleset`, `SensitivityProfile`, `IngredientRef`, `AvoidancePolicy`, `AllergenState`, `AllergenVerdict`, `Evidence` |
+| `foodcore.dietary` | `screen_diets`, `DietPolicy`, `DietEvidence` |
+
+An answer that assumed a state (heavy cream "fluid", powdered sugar "unsifted")
+has `?assumed=<state>` in `provenance.source_id`, and only those do. That marker
+is public: it is how a host accepts these without accepting every `inferred`
+answer.
 
 Two ways to get from a name to a food, and they are not interchangeable:
 

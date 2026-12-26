@@ -4,6 +4,7 @@ These are structural tests. They are cheap, and each one fails loudly the first
 time somebody reaches for a host app's convenience.
 """
 import ast
+import importlib
 import os
 import re
 import subprocess
@@ -328,3 +329,18 @@ def test_a_release_tag_must_name_the_declared_version(tmp_path):
                                  capture_output=True).returncode
              for tag in ("v0.2.0", "v0.2.1", "0.2.0")}
     assert codes == {"v0.2.0": 0, "v0.2.1": 1, "0.2.0": 1}
+
+
+def test_the_contract_calls_every_name_the_readme_calls_public():
+    """A name a host may use must be one a host's CI would notice losing."""
+    readme = (PKG_DIR.parent / "README.md").read_text(encoding="utf-8")
+    tree = ast.parse((PKG_DIR / "test_contract.py").read_text(encoding="utf-8"))
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    used |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    table = readme.split("| Module | Public names |")[1].split("\n\n")[0]
+    rows = [row.split("|")[1:3] for row in table.splitlines() if "`foodcore." in row]
+    assert len(rows) == 5
+    for module, names in rows:
+        loaded = importlib.import_module(module.strip().strip("`"))
+        for name in re.findall(r"`(\w+)`", names):
+            assert hasattr(loaded, name) and name in used, (module, name)

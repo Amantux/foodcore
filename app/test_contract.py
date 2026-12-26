@@ -16,8 +16,22 @@ import shutil
 import tempfile
 
 import foodcore
-from foodcore.allergens import AllergenState, AvoidancePolicy, SensitivityProfile, screen_text
-from foodcore.convert import convert, convert_text
+import foodcore.nutrition as nutrition
+from foodcore import Provenance, Resolved, Unresolved
+from foodcore.allergens import (
+    AllergenState,
+    AllergenVerdict,
+    AvoidancePolicy,
+    Evidence,
+    IngredientRef,
+    SensitivityProfile,
+    allergen_ruleset,
+    screen,
+    screen_text,
+)
+from foodcore.convert import PackageSize, convert, convert_text
+from foodcore.dietary import DietEvidence, DietPolicy, screen_diets
+from foodcore.rules.household_v1 import household_source_id
 
 
 @functools.lru_cache(maxsize=1)
@@ -70,9 +84,11 @@ def test_cooking_words_name_a_food_and_say_it_was_assumed():
         assert match.convention or word == "powdered sugar", word
 
 
-def test_a_name_that_could_mean_cooked_is_offered_not_chosen():
+def test_a_name_with_only_a_usual_meaning_is_offered_not_chosen():
     for word, source_id in {"rice": "168877", "oats": "173904",
-                            "lentils": "172420", "quinoa": "168874"}.items():
+                            "lentils": "172420", "quinoa": "168874",
+                            "red lentils": "174284", "oil": "171413",
+                            "cream": "170859", "yogurt": "171284"}.items():
         match = _dataset().resolve_food(word)
         assert not match.confident and match.food is None, word
         assert match.candidates[0][0].source_id == source_id, word
@@ -93,6 +109,37 @@ def test_an_assumed_state_answers_says_so_and_yields_to_a_stated_one():
         said = convert(1, "cup", "g", food=_food(key), dataset=_dataset(),
                        qualifier=stated)
         assert said.resolved and said.value == stated_grams, (key, said)
+
+
+def test_every_route_to_an_assumed_state_marks_it():
+    """`?assumed=` in `source_id` is how a host can tell this from any other
+    inferred answer, so it is part of the contract."""
+    version = foodcore.rule_version("convert")
+    cream = _food("usda:170859")
+    box = PackageSize(net_g=238.0, source_id="pkg:1")
+    bottle = PackageSize(net_ml=236.588, source_id="pkg:1")
+    routes = {
+        "cup": _grams(1, "cup", "usda:170859"),
+        "quart": _grams(1, "quart", "usda:170859"),
+        "from grams": convert(238, "g", "cup", food=cream, dataset=_dataset()),
+        "portion_grams": _dataset().portion_grams("usda:170859", "cup", version=version),
+        "text": convert_text("1 cup heavy cream", "g", dataset=_dataset()),
+        "box": convert(1, "box", "cup", food=cream, dataset=_dataset(), package=box),
+        "bottle": convert(1, "bottle", "g", food=cream, dataset=_dataset(), package=bottle),
+    }
+    for route, got in routes.items():
+        assert got.resolved, (route, got)
+        assert got.provenance.method == "inferred", route
+        assert got.provenance.confidence == 0.6, route
+        assert "?assumed=fluid" in got.provenance.source_id, route
+
+
+def test_a_state_written_in_the_text_wins_over_the_assumption():
+    for key in (None, "usda:169656"):
+        got = convert_text("1 cup sifted powdered sugar", "g", dataset=_dataset(),
+                           food_key=key)
+        assert got.resolved and got.value == 100.0, key
+        assert "assumed" not in got.provenance.source_id, key
 
 
 def test_units_convert():
@@ -170,3 +217,111 @@ def test_absence_is_never_clearance():
         pass
     else:
         raise AssertionError("a verdict must not have a truth value")
+
+
+def test_the_dataset_lookups_a_host_calls():
+    ds = _dataset()
+    assert household_source_id("Flour") == "168894"
+    assert household_source_id("arrowroot flour") is None
+    assert ds.food_by_source_id("168894").key == "usda:168894"
+    assert ds.food_by_source_id("no-such-id") is None
+    assert ds.food_record("usda:no-such-id") is None
+
+    rows = ds.search_foods("paprika", limit=3)
+    assert rows and rows[0].key == "usda:171329" and rows[0].provider == "usda"
+
+    source = next(s for s in ds.sources if s.provider == "usda")
+    assert source.dataset_version and source.retrieved_at
+    prov = ds.provenance_for("usda", "168894", "calculated", 0.8, "host/1")
+    assert (prov.source, prov.source_id, prov.license) == ("usda", "168894", "CC0-1.0")
+    assert prov.retrieved == source.retrieved_at and prov.version == "host/1"
+    assert prov.to_dict()["method"] == "calculated"
+
+    kcal = ds.nutrient_per_100g("usda:168894", "calories", version="host/1")
+    assert kcal.resolved and 350 < kcal.value < 380 and kcal.unit == "kcal"
+    states = _food("usda:169753").states
+    assert "cooked" in states and "raw" not in states
+
+
+def _composition(key, per_100g):
+    food = _food(key)
+    return nutrition.Composition(
+        food_id=key, description=food.description,
+        basis=nutrition.BASIS_UNSPECIFIED, per_100g=per_100g,
+        provenance=_dataset().provenance_for(
+            "usda", food.source_id, nutrition.weakest_method("measured", "calculated"),
+            0.9, foodcore.rule_version("nutrition")))
+
+
+def test_a_recipe_total_is_arithmetic_and_admits_what_it_lacks():
+    assert "calories" in nutrition.NUTRIENTS and nutrition.BASIS_COOKED
+    assert nutrition.ALGORITHM_VERSION
+    grams = Resolved(200.0, "g", Provenance(
+        source="internal", source_id="", retrieved="", method="calculated",
+        version="host/1", confidence=1.0, license="internal"))
+    kcal = nutrition.NutrientAmount(amount=364.0, unit="kcal")
+    flour = nutrition.RecipeLine(
+        label="200 g flour", edible_grams=grams,
+        composition=_composition("usda:168894", {"calories": kcal}))
+    mystery = nutrition.RecipeLine(
+        label="200 g mystery", edible_grams=grams,
+        composition=Unresolved(reason="no_composition", detail="Not in the data."))
+    pinch = nutrition.RecipeLine(
+        label="salt to taste", composition=mystery.composition,
+        edible_grams=Unresolved(reason="no_gram_weight", detail="No amount given."))
+
+    def total(*lines):
+        return nutrition.compute_recipe(
+            nutrition.RecipeInput(label="", servings=2, lines=list(lines)),
+            nutrients=("calories",))
+
+    whole = total(flour, pinch)
+    assert isinstance(whole, nutrition.RecipeNutrition)
+    energy = whole.per_serving["calories"]
+    assert energy.resolved and abs(energy.value - 364.0) < 1e-6
+    assert energy.completeness == 1.0
+    assert energy.outcome.provenance.method == "calculated"
+    assert list(whole.unweighable) == ["salt to taste"]
+    assert 0 < whole.min_completeness <= 1
+    # Half the weight is unknown: a total would be too low, so there is none.
+    assert not total(flour, mystery).per_serving["calories"].resolved
+
+
+def test_a_host_can_build_a_verdict_of_its_own():
+    """Edibl turns a package label's declarations into these."""
+    ruleset = allergen_ruleset()
+    assert "milk" in ruleset.keys and ruleset.label("milk") == "Milk"
+    verdict = AllergenVerdict(
+        allergen="milk", label=ruleset.label("milk"), state=AllergenState.CONTAINS,
+        evidence=(Evidence(
+            ingredient="", matched_term="en:milk", rule_id="host:label",
+            rule_version=ruleset.version, match_kind="declared_tag",
+            contributes=AllergenState.CONTAINS),),
+        ruleset_version=ruleset.version)
+    assert not verdict.permitted_under(AvoidancePolicy.STRICT)
+    try:
+        AllergenVerdict(allergen="milk", label="Milk", state=AllergenState.UNKNOWN,
+                        evidence=(), ruleset_version=ruleset.version)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a verdict without evidence must be refused")
+
+
+def test_a_recipe_is_screened_with_its_components():
+    lines = [IngredientRef(text="satay", components=(IngredientRef(text="peanuts"),)),
+             IngredientRef(text="2 eggs", optional=True)]
+    screening = screen(lines, SensitivityProfile.us_major_allergens())
+    peanuts = screening.verdict("peanuts")
+    assert peanuts.state is AllergenState.CONTAINS
+    assert peanuts.evidence and peanuts.evidence[0].rule_id
+    assert "peanut" in peanuts.explain()
+    assert screening.verdict("egg").state is AllergenState.MAY_CONTAIN
+    assert len(screening.coverage) >= 2
+    decision = screening.decide(AvoidancePolicy.STRICT)
+    assert not decision.allowed and decision.reasons()
+
+    diets = screen_diets(lines)
+    vegan = next(v for v in diets.verdicts if v.diet == "vegan")
+    assert isinstance(vegan.evidence[0], DietEvidence) and "egg" in vegan.explain()
+    assert not diets.decide(DietPolicy.STRICT).allowed
