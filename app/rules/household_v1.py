@@ -228,6 +228,11 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
               "the only cumin row; its spoon weights are for whole seed, so "
               "the qualifier rule still asks"),
 
+    # --- a cook's word that already contains the preparation ---
+    "shredded cheddar": ("173414", "Cheese, cheddar",
+                         "113 g/cup, the row published as 'cup, shredded'"),
+    "shredded cheddar cheese": ("173414", "Cheese, cheddar", "spelled out"),
+
     # --- cooked forms, which are genuinely different foods ---
     #
     # NOT redundant with the raw entries above. "cooked rice" is ambiguous in

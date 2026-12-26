@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import re
 import sqlite3
@@ -75,7 +76,7 @@ from .provenance import (
     bounded_ref,
 )
 from .registry import SourceRecord
-from .units import VOLUME_ML, measure_key, tokenise
+from .units import METRIC_VOLUMES, VOLUME_ML, measure_key, tokenise
 
 #: Set by a host app that configures through the environment. Checked only when
 #: no explicit path is given — never as a default location.
@@ -412,20 +413,31 @@ class FoodRecord:
         return tuple(p for p in self.portions
                      if p.measure == measure and p.qualifier and p.size is None)
 
-    def volume_portion(self) -> Portion | None:
-        """Any unqualified volume portion, for deriving a density when the
+    def volume_portion(self, near: str | None = None) -> Portion | None:
+        """The unqualified volume portion to derive a density from when the
         asked-for volume unit has no portion row of its own (2 litres of milk
-        from the published quart)."""
+        from the published quart).
+
+        ``near`` is that unit. A spoon and a cup of one food pack differently
+        (grated parmesan: 5 g a tablespoon, 100 g a cup, which is 25% denser),
+        so a household unit takes the row closest to it in size. A metric unit
+        is a scale rather than a vessel, so it keeps the biggest row, as does
+        passing no unit.
+        """
         vols = [p for p in self.portions
                 if p.measure in VOLUME_ML and p.size is None and p.gram_weight > 0
-                and not p.qualifier]
+                and p.amount > 0 and not p.qualifier]
         if not vols:
             return None
-        # Biggest measured volume = smallest relative measurement error.
-        return sorted(
-            vols,
-            key=lambda p: (-VOLUME_ML[p.measure] * p.amount, p.source_id),
-        )[0]
+
+        def rank(p: Portion) -> tuple[float, float, str]:
+            ml = VOLUME_ML[p.measure] * p.amount
+            distance = (0.0 if near is None or near in METRIC_VOLUMES
+                        else abs(math.log(ml / VOLUME_ML[near])))
+            # Biggest measured volume = smallest relative measurement error.
+            return (distance, -ml, p.source_id)
+
+        return min(vols, key=rank)
 
 
 @dataclass(frozen=True)

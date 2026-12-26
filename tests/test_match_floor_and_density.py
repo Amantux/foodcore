@@ -5,7 +5,8 @@ word is a property of the whole catalogue.
 """
 import pytest
 
-from foodcore.convert import convert_text
+import foodcore
+from foodcore.convert import CONVERT_VERSION, PackageSize, convert, convert_text
 
 
 @pytest.mark.parametrize("name", [
@@ -52,8 +53,86 @@ def test_a_loose_lone_match_is_offered_not_announced_as_several(shipped_dataset)
     assert "several" not in got.detail
 
 
+UNITS = ("cup", "tbsp", "tsp", "fl oz", "pint")
+
+
+def test_convert_and_portion_grams_agree_on_every_food(shipped_dataset):
+    """Mutation-checked: asking for a density before the qualified rows makes
+    `convert` answer 39 measures that `portion_grams` refuses."""
+    disagree = []
+    for row in shipped_dataset._query(
+            "SELECT DISTINCT food_key FROM portion WHERE qualifier <> ''"):
+        food = shipped_dataset.food_record(row["food_key"])
+        for unit in UNITS:
+            asked = shipped_dataset.portion_grams(food.key, unit, version="convert/2")
+            to_g = convert(1, unit, "g", food=food, dataset=shipped_dataset)
+            from_g = convert(1, "g", unit, food=food, dataset=shipped_dataset)
+            refusals = {getattr(o, "reason", "") == "qualifier_required"
+                        for o in (asked, to_g, from_g)}
+            if len(refusals) > 1:
+                disagree.append((food.description, unit))
+    assert disagree == []
+
+
+def test_powdered_sugar_asks_sifted_or_unsifted_both_ways(shipped_dataset):
+    sugar = shipped_dataset.food_by_source_id("169656")
+    for args in ((1, "cup", "g"), (100, "g", "cup")):
+        got = convert(*args, food=sugar, dataset=shipped_dataset)
+        assert got.reason == "qualifier_required"
+        assert [o.value for o in got.options] == ["sifted", "unsifted"]
+    # Every option answers through the entry point that asked, both ways.
+    assert convert(1, "cup", "g", food=sugar, dataset=shipped_dataset,
+                   qualifier="sifted").value == 100.0
+    assert convert(100, "g", "cup", food=sugar, dataset=shipped_dataset,
+                   qualifier="sifted").value == 1.0
+
+
+def test_density_comes_from_the_nearest_measure(shipped_dataset):
+    """Grated parmesan: 100 g a cup, 5 g a tablespoon. A teaspoon is a third of
+    the tablespoon, not a 48th of the cup (2.08 g). Mutation-checked: ignoring
+    `near` returns 2.08."""
+    parmesan = shipped_dataset.food_by_source_id("171247")
+    got = convert(1, "tsp", "g", food=parmesan, dataset=shipped_dataset)
+    assert got.value == pytest.approx(5 / 3, rel=1e-4)
+    # A metric unit is a scale, not a spoon: it keeps the least-rounded row.
+    ml = convert(100, "ml", "g", food=parmesan, dataset=shipped_dataset)
+    assert ml.value == pytest.approx(100 * 100 / 236.588)
+
+
+def test_a_conversion_undoes_itself(shipped_dataset):
+    parmesan = shipped_dataset.food_by_source_id("171247")
+    for unit in UNITS:
+        grams = convert(1, unit, "g", food=parmesan, dataset=shipped_dataset).value
+        back = convert(grams, "g", unit, food=parmesan, dataset=shipped_dataset).value
+        assert back == pytest.approx(1.0), unit
+
+
+def test_shredded_cheddar_names_its_own_qualifier(shipped_dataset):
+    """Mutation-checked: without the re-ask this is `qualifier_required`."""
+    got = convert_text("1 cup shredded cheddar", "g", dataset=shipped_dataset)
+    assert got.value == 113.0
+    assert got.provenance.method == "inferred"
+
+
 def test_polenta_is_still_refused(shipped_dataset):
     """No SR Legacy row says polenta, and the cornmeals it could mean weigh
     122 g and 157 g a cup. Refuse rather than pick one."""
     got = convert_text("1 cup polenta", "g", dataset=shipped_dataset)
     assert got.reason == "unknown_food"
+
+
+def test_the_convert_version_moves_with_the_epoch():
+    assert CONVERT_VERSION == foodcore.rule_version("convert")
+
+
+def test_a_package_question_can_answer_its_own_refusal(shipped_dataset):
+    """A 1 lb box of powdered sugar in cups asks the same question, so it must
+    accept the same answer. Mutation-checked: dropping the pass-through leaves
+    a refusal no caller can satisfy."""
+    sugar = shipped_dataset.food_by_source_id("169656")
+    box = PackageSize(net_g=480.0, source_id="pkg:box")
+    ask = convert(1, "box", "cup", food=sugar, dataset=shipped_dataset, package=box)
+    assert ask.reason == "qualifier_required"
+    got = convert(1, "box", "cup", food=sugar, dataset=shipped_dataset, package=box,
+                  qualifier="unsifted")
+    assert got.value == pytest.approx(4.0)

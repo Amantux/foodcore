@@ -70,6 +70,19 @@ LEDGER = [
             "test_a_lone_candidate_still_needs_evidence"
         ),
     ),
+    Regression(
+        pr="#56",
+        idea="convert and portion_grams agree",
+        invariant=(
+            "a measure published only prepared is refused with its choices by "
+            "every entry point and in both directions, never derived from "
+            "another measure"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_convert_and_portion_grams_agree_on_every_food"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

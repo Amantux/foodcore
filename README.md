@@ -55,7 +55,7 @@ got = convert.convert_text("1 cup grain", "g", dataset=dataset)
 #     ReaskOption("food", "Rice, …, raw, enriched",    "usda:168877")))
 
 answer = convert.convert_text("1 cup grain", "g", dataset=dataset,
-                              food_key=got.op…ue)  # the value IS the key
+                              food_key=got.options[0].value)  # the value IS the key
 # Resolved(158.0, "g", provenance=…) — the same answer the engine gives at
 # the record level:
 #   convert.convert(1, "cup", "g",
@@ -84,7 +84,7 @@ Resolved(value=125.0, unit="g", provenance=Provenance(
     source_id="168893",     # FDC id, GTIN, rule id — empty for internal defaults
     retrieved="2025-04-01", # ISO date of the dataset snapshot
     method="measured",      # measured | declared | calculated | inferred | estimated
-    version="convert/1",    # which rule produced this
+    version="convert/2",    # which rule produced this
     confidence=0.95,        # 0.0–1.0
     license="CC0-1.0",      # CC0-1.0 | ODbL-1.0 | CC-BY-4.0 | internal
 ))
@@ -151,8 +151,10 @@ Two ways to get from a name to a food, and they are not interchangeable:
   first — candidates for a human to pick from.
 * **`resolve_food(text)`** applies the confidence-tiered policy and **refuses
   rather than guesses**. Candidates must contain *every* token of the query;
-  a match is confident only when it is a dataset key, a provider id, the lone
-  result, or beats the runner-up by a wide margin. So `"rice"` comes back
+  a match is confident only when it is a dataset key, a provider id, or its
+  words name the food and beat the runner-up by a wide margin. Being the only
+  row that contains the words is not enough: "whole oats" appears only in a
+  branded breakfast cereal, and comes back as a candidate, not an answer. So `"rice"` comes back
   `confident=False` with raw rice and cooked rice as candidates (185 g vs 158 g
   per cup), while `"cooked rice"` resolves. Check `confident` before using
   `.food`; show `describe()` when you cannot.
@@ -293,7 +295,7 @@ it. An ORM base class here would drag SQLAlchemy into every consumer.
 
 - `foodcore.__version__` — the package version.
 - `foodcore.RULE_EPOCH` — the number in every `Provenance.version` string.
-  `rule_version("convert")` → `"convert/1"`. Use it instead of hardcoding the
+  `rule_version("convert")` → `"convert/2"`. Use it instead of hardcoding the
   string, so the whole package moves together and a host app can tell which
   foodcore computed a value it stored. It is **not** the package version: a
   patch release must not invalidate stored provenance. Bump it only when an
@@ -306,6 +308,7 @@ it. An ORM base class here would drag SQLAlchemy into every consumer.
 | Epoch | What changed |
 |---|---|
 | 1 | Initial release. |
+| 2 | `convert`: a measure the dataset publishes only prepared ("cup, sifted" / "cup, unsifted") refuses with `qualifier_required` in both directions, as `portion_grams` always did, instead of deriving a figure from another measure; a density comes from the published measure nearest the one asked for (metric units keep the largest). `resolve_food`: a lone candidate must clear the same evidence floor as any other. Nutrition, allergen and dietary output is unchanged; the epoch is shared. |
 
 Dataset schema history:
 

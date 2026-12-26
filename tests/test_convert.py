@@ -163,16 +163,21 @@ def test_a_bare_cup_is_refused_when_only_prepared_cups_are_published(
         assert word in got.detail
 
 
-def test_an_unqualified_volume_row_rescues_a_food_with_only_prepared_cups(dataset):
-    """Cream publishes only 'cup, whipped' (120 g) and 'cup, fluid' (238 g) —
-    but it also publishes a plain 'fl oz' (29.8 g), which IS unambiguous
-    evidence of density. So '1 cup cream' resolves via the derived-density path
-    at the lower confidence, rather than refusing. Refusal is for when there is
-    no unambiguous row at all."""
+def test_a_measure_published_only_prepared_is_not_derived_from_another(dataset):
+    """Cream publishes 'cup, whipped' (120 g) and 'cup, fluid' (238 g), and a
+    plain 'fl oz' (29.8 g). Until 0.3.0 the fl oz answered for the cup; the
+    dataset says a cup of cream is under-specified, `portion_grams` refuses it,
+    and now both do."""
     got = convert_text("1 cup cream", "g", dataset=dataset)
-    assert isinstance(got, Resolved)
-    approx(got.value, 238.5, tol=0.02)
-    assert got.provenance.confidence == 0.8
+    assert isinstance(got, Unresolved)
+    assert got.reason == "qualifier_required"
+    assert [o.value for o in got.options] == ["fluid", "whipped"]
+    answered = convert_text("1 cup cream", "g", dataset=dataset, qualifier="fluid")
+    approx(answered.value, 238.0)
+    # A measure with no row of its own still derives, at the lower confidence.
+    derived = convert_text("1 tsp cream", "g", dataset=dataset)
+    assert derived.provenance.confidence == 0.8
+    approx(derived.value, 29.8 / 6, tol=0.02)
 
 
 def test_volume_to_mass_without_a_food_is_refused():
@@ -220,7 +225,7 @@ def test_a_declared_package_size_resolves_as_declared(dataset):
     approx(got.value, 800.0)
     assert got.provenance.method == "declared"
     assert got.provenance.source == "internal"  # caller-declared, not a dataset
-    assert got.provenance.version == "convert/1"
+    assert got.provenance.version == "convert/2"
     assert got.provenance.source_id == "ean:8005110012345"
     assert got.provenance.confidence == 0.95
 

@@ -90,7 +90,7 @@ except Exception:                           # pragma: no cover
 #: It is NOT the package version: a patch release that fixes a typo must not
 #: invalidate stored provenance. Bump it only when an algorithm's OUTPUT
 #: changes, and then record what changed in the README's history section.
-RULE_EPOCH = 1
+RULE_EPOCH = 2
 
 #: Dataset files declare the schema they were built with; a Dataset refuses to
 #: open one built for a different schema rather than mis-reading it. The number
