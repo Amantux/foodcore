@@ -13,6 +13,7 @@ from foodcore.rules.household_v1 import (
     HOUSEHOLD_FOODS,
     REFUSED_NAMES,
     household_source_id,
+    picks_a_state,
 )
 
 
@@ -183,6 +184,32 @@ def test_resolve_food_knows_the_cooking_words(shipped_dataset, name, fdc_id):
     assert match.candidates[0][1] >= 70, "hosts hold matches to this floor"
     keys = [f.key for f, _ in match.candidates]
     assert len(keys) == len(set(keys)) <= 10
+
+
+@pytest.mark.parametrize("word, fdc_id, grams", [
+    ("rice", "168877", 185.0), ("oats", "173904", 81.0),
+    ("lentils", "172420", 192.0), ("quinoa", "168874", 170.0),
+])
+def test_a_word_that_could_mean_cooked_is_not_an_identity(
+        shipped_dataset, word, fdc_id, grams):
+    """A recipe measures it dry, so the text converts; a stored product may be
+    either, so the name alone is not confident. Mutation-checked: ignoring the
+    flag makes all four confident."""
+    match = shipped_dataset.resolve_food(word)
+    assert not match.confident and match.food is None and match.convention
+    assert match.candidates[0][0].source_id == fdc_id
+    got = convert_text(f"1 cup {word}", "g", dataset=shipped_dataset)
+    assert got.value == pytest.approx(grams, abs=0.1)
+    assert got.provenance.method == "inferred"
+    assert "household/" in got.provenance.version
+
+
+def test_the_words_that_pick_a_state_are_the_reviewed_four(shipped_dataset):
+    """All 95 entries were read for this. The others stay confident."""
+    flagged = {w for w in HOUSEHOLD_FOODS if picks_a_state(w)}
+    assert flagged == {"rice", "oats", "lentils", "quinoa"}
+    for word in HOUSEHOLD_FOODS.keys() - flagged:
+        assert shipped_dataset.resolve_food(word).confident, word
 
 
 def test_an_ordinary_match_claims_no_convention(shipped_dataset):

@@ -493,11 +493,12 @@ def test_raw_and_cooked_rice_are_different_foods(export):
     assert "raw" in raw.states and "cooked" in cooked.states
 
 
-def test_bare_rice_is_raw_by_a_convention_that_says_so(dataset):
-    """Raw and cooked still never merge. The bare word takes the raw row from
-    the reviewed table, says it did, and still offers the cooked one."""
+def test_bare_rice_refuses_to_pick_raw_or_cooked(dataset):
     match = dataset.resolve_food("rice")
-    assert match.confident and match.food.source_id == RICE_RAW
+    assert not match.confident
+    assert match.food is None
+    # What a recipe usually means comes first, and says why.
+    assert match.candidates[0][0].source_id == RICE_RAW
     assert "RAW" in match.convention
     ids = {rec.source_id for rec, _ in match.candidates}
     assert {RICE_RAW, RICE_COOKED} <= ids
@@ -515,7 +516,7 @@ def test_naming_the_state_resolves_it(dataset, query, fdc_id):
 
 
 def test_dry_and_cooked_oats_also_stay_apart(dataset):
-    assert dataset.resolve_food("oats").convention
+    assert not dataset.resolve_food("oats").confident
     assert dataset.resolve_food("dry oats").confident
     # "cooked with water (…)" is a phrase, not a name part, so this is offered
     # rather than assumed — as it always was against the shipped dataset, which

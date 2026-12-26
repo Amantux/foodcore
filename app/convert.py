@@ -748,8 +748,9 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
         # A bare cooking word ("flour", "milk") is ambiguous as DATA and
         # unambiguous as LANGUAGE; the answer is stamped as that assumption.
         if match.convention:
+            usual = match.candidates[0][0]   # `food` is None for "rice": see PicksAState
             unit = unit or "piece"
-            out = convert(parsed.amount, unit, to_unit, food=match.food,
+            out = convert(parsed.amount, unit, to_unit, food=usual,
                           dataset=dataset, size=parsed.size, package=package,
                           qualifier=qualifier)
             # "shredded cheddar" already says which: when the written words
@@ -760,7 +761,7 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
                 said = [o.value for o in out.options
                         if set(tokenise(o.value)) <= words]
                 if len(said) == 1:
-                    out = convert(parsed.amount, unit, to_unit, food=match.food,
+                    out = convert(parsed.amount, unit, to_unit, food=usual,
                                   dataset=dataset, size=parsed.size,
                                   package=package, qualifier=said[0])
             return _as_convention(out)

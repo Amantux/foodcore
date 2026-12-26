@@ -40,6 +40,8 @@ differ by release and by data-type filter, and a missing row must degrade to
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from ..units import tokenise
 
 #: Bumped whenever a mapping changes meaning. Reaches Provenance.version, so a
@@ -56,6 +58,20 @@ CONFIDENCE = 0.6
 #: still reaches provenance through the resolved food itself.
 SOURCE = "internal"
 
+class PicksAState(NamedTuple):
+    """A table entry whose row is raw or dry where the word could as well mean
+    cooked. "1 cup rice" in a recipe is measured dry, so ``convert_text`` uses
+    the row and says so. A product called "rice" may be either, so
+    ``resolve_food`` offers the row first and is not confident.
+
+    Fresh produce is not marked: a raw carrot is simply a carrot as bought.
+    """
+
+    source_id: str
+    description: str
+    why: str
+
+
 #: bare word -> (FDC id, the description it names, why this one)
 #:
 #: Keys are lowercase and matched against the already-normalised food text, so
@@ -63,7 +79,7 @@ SOURCE = "internal"
 #: write are listed explicitly rather than stemmed, because stemming "oats" to
 #: "oat" would collide with "Oil, oat" — a real near-miss found while building
 #: this table.
-HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
+HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | PicksAState] = {
     # --- baking staples ---
     "flour": ("168894", "Wheat flour, white, all-purpose, enriched, bleached",
               "unqualified flour in a Western recipe is wheat, white, plain"),
@@ -87,7 +103,7 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
     "baking soda": ("175040", "Leavening agents, baking soda", "exact"),
     "bicarbonate of soda": ("175040", "Leavening agents, baking soda", "British name"),
     "vanilla extract": ("173471", "Vanilla extract", "exact"),
-    "oats": ("173904", "Cereals, oats, regular and quick, not fortified, dry",
+    "oats": PicksAState("173904", "Cereals, oats, regular and quick, not fortified, dry",
              "dry, as bought; cooked oats are a different weight entirely"),
 
     # --- flours and sugars the matcher reaches but cannot name ---
@@ -145,10 +161,10 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
                 "search for 'ketchup' can ever find it -- the single clearest "
                 "case for this table existing"),
     "tomato ketchup": ("168556", "Catsup", "as written on the bottle"),
-    "lentils": ("172420", "Lentils, raw",
+    "lentils": PicksAState("172420", "Lentils, raw",
                 "192 g/cup RAW. Cooked lentils are a different weight; a line "
                 "saying 'cooked' carries that word and is handled upstream"),
-    "quinoa": ("168874", "Quinoa, uncooked",
+    "quinoa": PicksAState("168874", "Quinoa, uncooked",
                "170 g/cup UNCOOKED. The cooked row (168917) is 185 and is the "
                "one a description search lands on first"),
     "parsley": ("170416", "Parsley, fresh",
@@ -207,7 +223,7 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
     "celery": ("169988", "Celery, raw", "exact"),
 
     # --- grains ---
-    "rice": ("168877", "Rice, white, long-grain, regular, raw, enriched",
+    "rice": PicksAState("168877", "Rice, white, long-grain, regular, raw, enriched",
              "RAW is the critical half: a cup of cooked rice weighs a quarter "
              "less, and a recipe measuring rice measures it dry"),
     "salt": ("173468", "Salt, table", "exact"),
@@ -339,6 +355,12 @@ def household_source_id(food_text: str) -> str | None:
     key = " ".join((food_text or "").lower().split())
     entry = HOUSEHOLD_FOODS.get(key)
     return entry[0] if entry else None
+
+
+def picks_a_state(food_text: str) -> bool:
+    """True when the word's entry chooses raw or dry and nobody said so."""
+    key = " ".join((food_text or "").lower().split())
+    return isinstance(HOUSEHOLD_FOODS.get(key), PicksAState)
 
 
 def household_note(food_text: str) -> str:

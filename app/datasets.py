@@ -80,6 +80,7 @@ from .rules.household_v1 import (
     AS_IS,
     household_note,
     household_source_id,
+    picks_a_state,
     refused_name,
 )
 from .rules.household_v1 import CONFIDENCE as AS_IS_CONFIDENCE
@@ -476,6 +477,8 @@ class FoodMatch:
     #: Why this food, when the choice is a cooking convention ("flour" means
     #: wheat flour) and not the food's own name. Empty for an ordinary match.
     #: The weight is still measured; only the identification is assumed.
+    #: Set with ``confident=False`` when the convention picks raw or dry over
+    #: cooked ("rice"): the first candidate is the usual meaning in a recipe.
     convention: str = ""
 
     @property
@@ -858,7 +861,9 @@ class Dataset:
 
         Two reviewed tables in ``rules.household_v1`` are applied first. A
         listed cooking word ("flour", "heavy cream") names its row, and the
-        match says so in ``convention``. A listed trap ("boiled chicken", which
+        match says so in ``convention``. Where the listed row is raw or dry and
+        the word could mean cooked ("rice"), it is only the first candidate. A
+        listed trap ("boiled chicken", which
         only chicken feet match) is never confident.
 
         SQL does the prefiltering and Python does the deciding: the token index
@@ -922,7 +927,7 @@ class Dataset:
             # None when this dataset lacks the row: no default, not an error.
             food = self._usda_food(source_id)
             if food is not None:
-                return self._match(query, True, [food], _SCORE_HOUSEHOLD, scored,
+                return self._match(query, not picks_a_state(query), [food], _SCORE_HOUSEHOLD, scored,
                                    convention=household_note(query))
         return self._match(query, confident, [], 0, scored)
 
