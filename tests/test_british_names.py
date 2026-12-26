@@ -1,0 +1,194 @@
+"""British and everyday names, on the REAL dataset.
+
+A name USDA files differently is translated or offered; a word that changes the
+food is never dropped on the way.
+"""
+import pytest
+
+from foodcore import SourceRecord
+from foodcore.convert import convert_text
+from foodcore.datasets import build_dataset, load_dataset
+from foodcore.rules.household_v1 import (
+    HOUSEHOLD_FOODS,
+    NAME_CHOICES,
+    REFUSED_NAMES,
+    USDA_WORDS,
+    is_other_milk,
+    usda_wording,
+)
+
+
+def _names(foods):
+    return [getattr(f, "name", None) or f.description for f in foods]
+
+
+def _offered(ds, text):
+    """Everything a host could show for a word: both calls."""
+    return (_names(f for f, _ in ds.resolve_food(text).candidates)
+            + _names(ds.search_foods(text, 20)))
+
+
+@pytest.mark.parametrize("said, usda", sorted(USDA_WORDS.items()))
+def test_a_translated_word_finds_what_the_usda_word_finds(shipped_dataset, said, usda):
+    """Mutation-checked: without the translation most of these find nothing."""
+    british, american = (shipped_dataset.resolve_food(t) for t in (said, usda))
+    if said not in NAME_CHOICES:
+        assert british.confident == american.confident
+        # Rows that use the British word themselves come on top of these.
+        assert set(_names(f for f, _ in american.candidates)) <= set(
+            _names(f for f, _ in british.candidates))
+    assert shipped_dataset.search_foods(said) or usda == "ground venison"
+
+
+@pytest.mark.parametrize("said, usda", [
+    ("Unsweetened Soya Milk", "unsweetened soymilk"),
+    ("tinned  prawns", "canned  shrimp"),
+    ("lean minced beef, raw", "lean ground beef, raw"),
+    ("minced garlic", "minced garlic"),      # not ground
+    ("soya mince", "soy mince"),             # no animal named
+    ("Zucchini", "Zucchini"),
+    ("", ""),
+])
+def test_only_the_british_word_is_replaced(said, usda):
+    assert usda_wording(said) == usda
+
+
+@pytest.mark.parametrize("name, fdc_id", [
+    ("semi-skimmed milk", "171267"), ("Semi skimmed milk", "171267"),
+    ("skimmed milk", "171269"), ("skim milk", "171269"),
+    ("self-raising flour", "168895"), ("self raising flour", "168895"),
+    ("strong flour", "168896"), ("wholemeal flour", "168893"),
+    ("plain flour", "168894"), ("caster sugar", "169655"), ("icing sugar", "169656"),
+    ("single cream", "170857"), ("double cream", "170859"),
+    ("bicarbonate of soda", "175040"), ("rocket", "169387"),
+    ("spring onions", "170005"), ("soya sauce", "174277"),
+    ("potato crisps", "169677"), ("rapeseed oil", "172336"),
+])
+def test_a_name_for_one_food_is_that_food(shipped_dataset, name, fdc_id):
+    match = shipped_dataset.resolve_food(name)
+    assert match.confident and match.food.source_id == fdc_id
+    if name != "spring onions":        # USDA's own words
+        assert match.convention
+    assert shipped_dataset.search_foods(name)[0].source_id == fdc_id
+
+
+@pytest.mark.parametrize("name", sorted(NAME_CHOICES))
+def test_a_word_for_several_foods_is_offered_not_chosen(shipped_dataset, name):
+    ids, why = NAME_CHOICES[name]
+    first = [HOUSEHOLD_FOODS[name].source_id] if name in HOUSEHOLD_FOODS else []
+    for text in (name, name.title(), f"{name}s" if name[-1] not in "sh" else name):
+        match = shipped_dataset.resolve_food(text)
+        assert not match.confident and match.food is None and why, text
+        expected = first + list(ids) if text.lower() == name else list(ids)
+        found = [f.source_id for f, _ in match.candidates]
+        assert found[:len(expected)] == expected, text
+    assert [r.source_id for r in shipped_dataset.search_foods(name)][:len(ids)] == (
+        first + list(ids))[:len(ids)]
+    assert name not in REFUSED_NAMES
+
+
+def test_cornflour_offers_both_and_a_recipe_still_converts(shipped_dataset):
+    match = shipped_dataset.resolve_food("cornflour")
+    assert not match.confident
+    assert _names(f for f, _ in match.candidates)[:2] == [
+        "Cornstarch", "Corn flour, whole-grain, yellow"]
+    got = convert_text("1 cup cornflour", "g", dataset=shipped_dataset)
+    assert got.value == 128.0 and got.provenance.method == "inferred"
+
+
+def test_beef_bacon_is_not_a_snack_of_beef_and_bacon(shipped_dataset):
+    """Mutation-checked: without the entry this is a confident match."""
+    for text in ("beef bacon", "Bacon, beef"):
+        match = shipped_dataset.resolve_food(text)
+        assert not match.confident
+        assert match.candidates[0][0].description.startswith("Beef, cured, breakfast strips")
+
+
+def _tiny(tmp_path, name):
+    path = str(tmp_path / "x.sqlite")
+    build_dataset(path, sources=[SourceRecord(
+        provider="usda", dataset_version="t", retrieved_at="2025-04-01",
+        license="CC0-1.0", record_count=1)],
+        foods=[{"key": "usda:1", "name": name, "provider": "usda", "source_id": "1"}],
+        portions=[], nutrients=[], builder="test")
+    return load_dataset(path)
+
+
+def test_choices_do_not_apply_to_a_dataset_without_those_foods(tmp_path):
+    """The only bread of a small dataset is still bread."""
+    assert _tiny(tmp_path, "Bread, rye").resolve_food("bread").confident
+
+
+def test_a_dataset_that_uses_the_british_word_is_still_found(tmp_path):
+    """USDA's newer releases write "Soy milk" as two words."""
+    ds = _tiny(tmp_path, "Soy milk, unsweetened")
+    assert ds.resolve_food("soy milk").confident
+    assert ds.search_foods("soy milk")
+
+
+# --- a word that changes the food ------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "soya milk", "soy milk", "unsweetened soya milk", "oat milk", "almond milk",
+    "rice milk", "coconut milk", "cashew milk", "hemp milk", "soya cream",
+    "soya cheese", "soya yogurt", "oat cream", "almond butter", "coconut cream",
+])
+def test_a_plant_milk_is_never_offered_a_dairy_food(shipped_dataset, text):
+    """Mutation-checked: without `is_other_milk`, rice milk offers rice
+    puddings made with whole milk, and soy milk a "non-soy" one."""
+    plant = usda_wording(text).split()[-2:] if " " in usda_wording(text) else ["soymilk"]
+    if plant[0] == "unsweetened":
+        plant = ["soymilk"]
+    for name in _offered(shipped_dataset, text):
+        flat = name.lower().replace("-", " ")
+        assert " ".join(plant) in flat or "".join(plant) in flat, name
+        assert "whole milk" not in flat and "non soy" not in flat, name
+
+
+def test_the_plant_milk_rule_reads_the_words_side_by_side():
+    assert is_other_milk("rice milk", "Puddings, rice, dry mix, prepared with whole milk")
+    assert is_other_milk("almond milk", "Candies, milk chocolate, with almonds")
+    assert not is_other_milk("rice milk", "Beverages, rice milk, unsweetened")
+    assert not is_other_milk("soy milk", "Soymilk, chocolate, unfortified")
+    assert not is_other_milk("rice pudding milk", "Puddings, rice, made with milk")
+    assert not is_other_milk("milk", "Milk, whole")
+    pudding = "Puddings, coconut cream, dry mix, instant, prepared with whole milk"
+    assert is_other_milk("coconut cream", pudding)
+    assert not is_other_milk(pudding, pudding)
+
+
+@pytest.mark.parametrize("text", [
+    "gluten free flour", "gluten-free plain flour", "gluten free self raising flour",
+    "gluten free bread", "gluten free wholemeal flour",
+])
+def test_gluten_free_is_never_dropped(shipped_dataset, text):
+    match = shipped_dataset.resolve_food(text)
+    assert not match.confident
+    for name in _offered(shipped_dataset, text):
+        flat = name.lower().replace("-", " ").replace("  ", " ")
+        assert "gluten free" in flat or "gluten, free" in flat, name
+
+
+@pytest.mark.parametrize("text", ["vegan mince", "soya mince", "vegan bacon"])
+def test_a_meatless_name_is_not_offered_meat(shipped_dataset, text):
+    assert _offered(shipped_dataset, text) == []
+
+
+# --- search ----------------------------------------------------------------
+
+def test_search_finds_words_in_any_order_only_when_it_must(shipped_dataset):
+    names = _names(shipped_dataset.search_foods("cooked prawns"))
+    assert names[0] == "Crustaceans, shrimp, cooked"
+    # Found as written, so nothing is added.
+    assert all("jelly" in n.lower() for n in _names(shipped_dataset.search_foods("jelly")))
+    # USDA's own wording: only as written.
+    assert shipped_dataset.search_foods("bacon,")[0].name.startswith("Bacon,")
+    assert shipped_dataset.search_foods("bread, white,")[0].source_id != "172688"
+    assert len(shipped_dataset.search_foods("ground beef", 2)) == 2
+
+
+def test_a_very_long_line_finds_nothing_and_does_not_raise(shipped_dataset):
+    """Mutation-checked: one SQL condition a word raised for both calls."""
+    line = " ".join(f"w{i}" for i in range(1500))
+    assert shipped_dataset.search_foods(line) == []
+    assert not shipped_dataset.resolve_food(line).candidates
