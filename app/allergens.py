@@ -66,6 +66,7 @@ from typing import Iterable, Mapping, Sequence
 
 from .provenance import Provenance, bounded_ref
 from .rules import AllergenRuleset, allergen_ruleset
+from .rules import text_v1
 from .rules.rulesets import CUSTOM_PREFIX, PhraseHit
 
 __all__ = [
@@ -731,27 +732,65 @@ def _split_precaution(text: str, markers: Sequence[str]) -> tuple[str, str]:
     return normalized[:cut].strip(), normalized[cut:].strip()
 
 
+@dataclass(frozen=True)
+class _Claim:
+    note: str
+    word: str = ""             # what it says it is free of, as a token
+    at: tuple[int, ...] = ()   # where the text says so
+
+    def covers(self, match: PhraseMatch, hit: PhraseHit) -> bool:
+        """Whether the claim is about this match. Not when the match is the food
+        itself: "egg free eggs" are eggs, and lactose free milk is milk."""
+        if not self.word or (match.length == 1 and match.start in self.at):
+            return True
+        if self.word == "lactose" or (self.word == "allergen" and hit.kind == "canonical"):
+            return False
+        return self.word not in tokenize(match.phrase)
+
+
+#: Where one part of a name ends: "eggs, free range" is not "egg-free".
+_PART_RE = re.compile(r"[,;:()\[\]|/\n]|\s[-\u2010-\u2015]+\s")
+
+
 def _free_from_claims(
-    tokens: Sequence[str], ruleset: AllergenRuleset
-) -> dict[str, str]:
-    """Allergen keys the ingredient's own text claims to be free of.
+    text: str, tokens: Sequence[str], ruleset: AllergenRuleset
+) -> dict[str, list[_Claim]]:
+    """The claims the ingredient's own text makes, by allergen key.
 
     A claim NEVER clears an allergen; it downgrades an inferred ``contains`` to
     ``may_contain``, because we have read a claim, not verified a label.
     """
-    claims: dict[str, str] = {}
+    claims: dict[str, list[_Claim]] = {}
+    parts = [tokenize(part) for part in _PART_RE.split(text)]
+    together = {pair for part in parts for pair in zip(part, part[1:])}
     folded = {k: tokenize(k) for k in ruleset.free_from}
+    said: dict[str, list[int]] = {}
     for i, token in enumerate(tokens[:-1]):
-        if tokens[i + 1] != "free":
-            continue
-        for claim, key_tokens in folded.items():
-            if key_tokens and key_tokens[-1] == token:
-                for allergen in ruleset.free_from[claim]:
-                    claims.setdefault(allergen, f"declared {claim}-free")
+        if (tokens[i + 1] == "free" and (token, "free") in together
+                and tokens[i + 2:i + 3] not in {(w,) for w in text_v1.NOT_FREE_OF}):
+            said.setdefault(token, []).append(i)
+    for claim, key_tokens in folded.items():
+        if key_tokens and key_tokens[-1] in said:
+            word = key_tokens[-1]
+            for allergen in ruleset.free_from[claim]:
+                claims.setdefault(allergen, []).append(
+                    _Claim(f"declared {claim}-free", word, tuple(said[word])))
     if "vegan" in tokens:
         for allergen in ruleset.vegan_claim_allergens:
-            claims.setdefault(allergen, "declared vegan")
+            claims.setdefault(allergen, []).append(_Claim("declared vegan"))
     return claims
+
+
+def _unread(text: str) -> str:
+    """Why part of the text could not be read, or "". The screen reads Latin
+    letters; any other, and half a character, is a word it did not see."""
+    folded = unicodedata.normalize("NFKD", text)
+    if any(c == "\ufffd" or unicodedata.category(c) == "Cs"
+           or (unicodedata.category(c)[0] == "L" and not c.isascii()) for c in folded):
+        return "unrecognised: characters that cannot be read"
+    if text.strip() and not tokenize(text):
+        return "unrecognised: no words"
+    return ""
 
 
 def _scan_ingredient(
@@ -774,7 +813,7 @@ def _scan_ingredient(
     main_tokens = tuple(_singularize(w) for w in main.split() if w)
     precaution_tokens = tuple(_singularize(w) for w in precaution.split() if w)
 
-    claims = _free_from_claims(main_tokens, ruleset)
+    claims = _free_from_claims(ing.text, main_tokens, ruleset)
 
     matches, leftover = match_phrases(main_tokens, index, max_words)
     opaque_hit = ""
@@ -790,11 +829,12 @@ def _scan_ingredient(
             )
             note = hit.note
             kind = hit.kind
-            claim = claims.get(hit.allergen)
+            claim = next((c for c in claims.get(hit.allergen, ())
+                          if c.covers(match, hit)), None)
             if claim and state is AllergenState.CONTAINS:
                 state = AllergenState.MAY_CONTAIN
                 kind = "declared_free_from"
-                note = f"{claim}; claim not verified" + (f" — {note}" if note else "")
+                note = f"{claim.note}; claim not verified" + (f" — {note}" if note else "")
             record(hit.allergen, match.phrase, kind, state, note)
 
     # Precautionary segment: matches here can only be `may_contain`.
@@ -837,6 +877,10 @@ def _scan_ingredient(
         scan.unscreened.append(
             "unrecognised: " + ", ".join(sorted(set(unrecognised)))
         )
+
+    unread = _unread(ing.text) if not ing.components else ""
+    if unread:
+        scan.unscreened.append(unread)
 
     # An optional ingredient can be left out, so positive evidence becomes
     # precautionary — but never a clearance, so `unknown` stays `unknown`.

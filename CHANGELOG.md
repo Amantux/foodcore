@@ -48,7 +48,8 @@ store by key.
   British, names with all its words in any order follow. Text with a comma is
   matched as written, as before.
 - **Text over 500 characters finds nothing**, at once, in `search_foods` and
-  `resolve_food`. More than about 1,000 words used to raise `DatasetError`.
+  `resolve_food`. More than about 1,000 words used to raise `DatasetError`. So
+  does text with a broken character, which used to raise `UnicodeEncodeError`.
 
 ### Allergens and diets
 
@@ -57,7 +58,7 @@ Every change is stricter: no verdict got weaker over the 50,035 phrases compared
 **FoodCore does not check mustard, celery or lupin.** They must be declared in the
 UK and EU, and no answer here says anything about them, "nothing found" included.
 
-Three rules, because "nothing found" was said about words that had been skipped:
+Five rules, because "nothing found" was said about words that had been skipped:
 
 - **A longer entry never says less than a shorter one inside it.** "Fresh pasta"
   was listed for its egg and so lost the wheat of "pasta". The exceptions, such as
@@ -71,6 +72,13 @@ Three rules, because "nothing found" was said about words that had been skipped:
   "lemon chicken" and "beef and broccoli". Plain ingredients keep their answers.
   Of 633 ingredient names, five are newly `unknown`: fish stock and hoisin,
   oyster, teriyaki and Worcestershire sauce.
+
+- **Text the screen cannot read is `unknown`**: broken characters, and any letters
+  that are not Latin. "牛奶" and "молоко" (milk) were reported as nothing found.
+- **Only a claim about an allergen lowers `contains` to `may_contain`.** "Eggs,
+  free range" and "milk free from hormones" were read as egg-free and milk-free.
+  Nor does a claim lower the food it names: "lactose free milk" and "egg free
+  eggs" are `contains`.
 
 And the entries:
 

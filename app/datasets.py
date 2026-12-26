@@ -576,6 +576,13 @@ _MAX_CANDIDATES = 10
 _MAX_FOOD_TEXT = 500
 
 
+def _readable(text: str) -> bool:
+    """False for text too long to be a name, or with a broken character in it:
+    half of one, which SQLite cannot be asked about, or the mark left by one."""
+    return len(text) <= _MAX_FOOD_TEXT and not any(
+        "\ud800" <= c <= "\udfff" or c == "\ufffd" for c in text)
+
+
 def _unasked_state(query: set[str], description: str) -> bool:
     """True when the row says it was transformed and the query did not."""
     asked = query | {"cooked"} if "boiled" in query else query
@@ -894,7 +901,7 @@ class Dataset:
         candidates for a human to pick from; it does not decide.
         """
         needle = (text or "").strip().lower()
-        if not needle or len(needle) > _MAX_FOOD_TEXT:
+        if not needle or not _readable(needle):
             return []
         limit = max(1, int(limit))
         if "," in needle:
@@ -1031,7 +1038,7 @@ class Dataset:
         index) — see the `tokens` column comment for the measured cost and when
         that stops being acceptable.
         """
-        q = tokenise(query) if len(query or "") <= _MAX_FOOD_TEXT else ()
+        q = tokenise(query) if _readable(query or "") else ()
         if not q:
             return FoodMatch(query=query, confident=False, candidates=())
 

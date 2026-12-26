@@ -644,3 +644,58 @@ def test_a_dropped_row_does_not_use_up_the_limit(tmp_path):
     """Mutation-checked: the limit used to be applied before the rows were read."""
     ds = _tiny(tmp_path, "Oat milk", "Oat milk, butter", "Oat milk, unsweetened")
     assert _names(ds.search_foods("oat milk", 2)) == ["Oat milk", "Oat milk, unsweetened"]
+
+
+@pytest.mark.parametrize("text, allergen", [
+    (text, allergen) for allergen, texts in {
+        "egg": ("free range eggs", "eggs free range", "eggs free-range", "Eggs, free range",
+                "free-range chicken eggs", "eggs, large, free range", "eggs (free range)",
+                "eggs - free range", "free run eggs", "eggs free run", "eggs free roaming",
+                "cage free eggs", "eggs, cage-free", "eggs free from cages", "eggs, free",
+                "egg free eggs"),
+        "milk": ("milk hormone free", "hormone free milk", "antibiotic free milk",
+                 "milk free from hormones", "milk free of antibiotics", "milk free flowing",
+                 "milk powder, free flowing", "milk, fat free", "sugar free milk chocolate",
+                 "caffeine free milk tea", "lactose free milk", "milk, lactose free",
+                 "lactose free cheese", "allergen free milk"),
+        "soybeans": ("gmo free soy", "soy, gmo free", "soy free soy sauce"),
+        "gluten": ("alcohol free beer",),
+        "fish": ("fish, free swimming",),
+        "tree_nuts": ("nut free nuts",),
+    }.items() for text in texts])
+def test_a_claim_about_something_else_weakens_nothing(text, allergen):
+    """Mutation-checked: "eggs, free range" was read as egg-free."""
+    assert _states(text)[allergen] == "contains"
+
+
+@pytest.mark.parametrize("text, allergen", [
+    ("egg free mayonnaise", "egg"), ("egg-free cake", "egg"), ("milk free chocolate", "milk"),
+    ("dairy free butter", "milk"), ("gluten free bread", "wheat"),
+    ("bread, gluten free", "wheat"), ("gluten free soy sauce", "wheat"),
+    ("lactose free chocolate", "milk"), ("allergen free bread", "wheat")])
+def test_a_claim_about_the_allergen_still_counts(text, allergen):
+    assert _states(text)[allergen] == "may_contain"
+
+
+BROKEN = ["\ud800", "\ud800 rice", "rice \udfff", "ri\ud83ece", "rice \ufffd", "rice, \ud83e"]
+
+
+@pytest.mark.parametrize("text", BROKEN)
+def test_a_broken_character_finds_nothing(shipped_dataset, text):
+    """Mutation-checked: SQLite raised UnicodeEncodeError."""
+    assert shipped_dataset.resolve_food(text).candidates == ()
+    assert shipped_dataset.search_foods(text) == []
+    assert not convert_text(f"2 cups {text}", "g", dataset=shipped_dataset).resolved
+
+
+@pytest.mark.parametrize("text", [*BROKEN, "牛奶", "молоко", "rice 米", "🥛", "!!"])
+def test_text_the_screen_cannot_read_is_unknown(text):
+    """Mutation-checked: the characters were dropped, and what was left screened."""
+    assert set(_states(text).values()) == {"unknown"}
+    assert "no_conflict_identified" not in {
+        v.state.value for v in screen_diets([text]).verdicts}
+
+
+@pytest.mark.parametrize("text", ["jalapeño", "½ cup rice", "rice™", "rice 🍚", "Kiwi"])
+def test_accents_and_symbols_are_read(text):
+    assert "unknown" not in _states(text).values()

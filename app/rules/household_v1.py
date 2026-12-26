@@ -47,7 +47,7 @@ import re
 from typing import NamedTuple
 
 from ..units import tokenise
-from .text_v1 import STOP_WORDS
+from .text_v1 import NOT_FREE_OF, STOP_WORDS
 
 #: Bumped whenever a mapping changes meaning. Reaches Provenance.version, so a
 #: stored conversion can be traced to the assumption that produced it.
@@ -527,7 +527,7 @@ def free_from(food_text: str) -> tuple[frozenset[str], tuple[str, ...]]:
             claimed.add(_FREE_WORDS[word])
         elif word == "free" and following in ("from", "of"):
             take(i + 2, 1)
-        elif word == "free" and following != "range":
+        elif word == "free" and following not in NOT_FREE_OF:
             take(i - 1, -1)
         elif word in ("no", "non", "without"):
             take(i + (2 if following in ("added", "any") else 1), 1)

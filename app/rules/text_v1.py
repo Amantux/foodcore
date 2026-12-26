@@ -21,6 +21,14 @@ from __future__ import annotations
 
 VERSION = "text/2026.10.1"
 
+#: After "free" these make it something other than "contains no": "eggs, free
+#: range", "milk free from hormones", "nuts, free flowing". The word before it is
+#: then the food, not what the food is free of.
+NOT_FREE_OF: frozenset[str] = frozenset({
+    "range", "ranging", "ranged", "run", "running", "roam", "roaming", "from",
+    "of", "flow", "flowing", "swimming", "living", "grazing", "pouring", "trade",
+})
+
 STOP_WORDS: frozenset[str] = frozenset({
     # quantities and units
     "g", "gram", "grams", "kg", "kilo", "kilos", "mg", "ml", "l", "litre",
