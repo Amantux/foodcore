@@ -6,6 +6,8 @@ time somebody reaches for a host app's convenience.
 import ast
 import os
 import re
+import subprocess
+import sys
 import pathlib
 
 import pytest
@@ -279,6 +281,7 @@ ENGINE_MODULES = {
     "nutrition.py",
     "provenance.py",
     "registry.py",
+    "test_contract.py",
     "units.py",
     "data/__init__.py",
     "rules/__init__.py",
@@ -313,3 +316,15 @@ def test_the_engine_is_exactly_these_modules():
         f"module(s) listed in ENGINE_MODULES no longer exist: {gone}. "
         "Remove them from the list in the same change."
     )
+
+
+def test_a_release_tag_must_name_the_declared_version(tmp_path):
+    """v0.2.1 was tagged on a tree that said 0.2.0. Mutation-checked: making
+    `check_tag.main` always return 0 turns this red."""
+    script = PKG_DIR.parent / "wheelcheck" / "check_tag.py"
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nversion = "0.2.0"\n')
+    codes = {tag: subprocess.run([sys.executable, str(script), tag, str(pyproject)],
+                                 capture_output=True).returncode
+             for tag in ("v0.2.0", "v0.2.1", "0.2.0")}
+    assert codes == {"v0.2.0": 0, "v0.2.1": 1, "0.2.0": 1}
