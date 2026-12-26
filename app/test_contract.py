@@ -18,7 +18,6 @@ import tempfile
 import foodcore
 from foodcore.allergens import AllergenState, AvoidancePolicy, SensitivityProfile, screen_text
 from foodcore.convert import convert
-from foodcore.rules.household_v1 import household_source_id
 
 
 @functools.lru_cache(maxsize=1)
@@ -55,10 +54,35 @@ def test_ids_a_host_may_have_stored_still_name_the_same_food():
         assert _food(key).description.startswith(name), key
 
 
-def test_bare_cooking_words_name_a_food():
-    for word, source_id in {"flour": "168894", "milk": "171265", "rice": "168877",
-                            "cooked rice": "169753"}.items():
-        assert household_source_id(word) == source_id
+def test_cooking_words_name_a_food_and_say_it_was_assumed():
+    for word, source_id in {
+        "flour": "168894", "milk": "171265", "rice": "168877",
+        "cooked rice": "169753", "heavy cream": "170859", "cake flour": "169723",
+        "dry yeast": "175043", "condensed milk": "171275",
+        "sweetened condensed milk": "171275", "tomato paste": "170459",
+        "crushed tomatoes": "170501", "dehydrated onions": "170002",
+        "scallions": "170005", "green onions": "170005", "fresh dill": "172233",
+        "kimchi": "170392", "ghee": "171314", "cumin": "170923",
+        "raw cashews": "170162", "cheddar": "173414", "powdered sugar": "169656",
+    }.items():
+        match = _dataset().resolve_food(word)
+        assert match.confident and match.food.source_id == source_id, word
+        assert match.convention or word == "powdered sugar", word
+
+
+def test_an_assumed_state_answers_says_so_and_yields_to_a_stated_one():
+    for key, assumed, grams, stated, stated_grams in (
+        ("usda:169656", "unsifted", 120.0, "sifted", 100.0),
+        ("usda:170859", "fluid", 238.0, "whipped", 120.0),
+    ):
+        got = _grams(1, "cup", key)
+        assert got.resolved and got.value == grams, (key, got)
+        assert got.provenance.method == "inferred"
+        assert got.provenance.confidence < 0.9
+        assert f"assumed={assumed}" in got.provenance.source_id
+        said = convert(1, "cup", "g", food=_food(key), dataset=_dataset(),
+                       qualifier=stated)
+        assert said.resolved and said.value == stated_grams, (key, said)
 
 
 def test_units_convert():
@@ -100,7 +124,8 @@ def test_an_under_specified_measure_refuses_with_choices_that_answer_it():
 
 
 def test_a_name_that_only_happens_to_match_is_not_confident():
-    for name in ("whole oats", "dried onions", "rice", "no such food"):
+    for name in ("whole oats", "dried onions", "dried milk", "boiled chicken",
+                 "sweetened cherries", "no such food"):
         match = _dataset().resolve_food(name)
         assert not match.confident and match.food is None, name
     assert _dataset().resolve_food("paprika").confident
