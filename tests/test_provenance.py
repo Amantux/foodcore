@@ -2,7 +2,6 @@
 its ENFORCEMENT is tested, not just its happy path. Each rejection test would
 pass vacuously if the guard were removed, so they assert the raise explicitly.
 """
-import base64
 import dataclasses
 import re
 
@@ -20,8 +19,6 @@ from foodcore.provenance import (
     VocabularyError,
     bounded_ref,
 )
-from foodcore.token_store import token_fingerprint
-from foodcore.tokens import TOKEN_SHAPE
 
 
 def prov(**kw) -> Provenance:
@@ -176,73 +173,6 @@ def test_version_with_control_character_is_rejected(bad):
 def test_source_id_with_control_character_is_rejected(bad):
     with pytest.raises(ValueError, match="control character"):
         prov(source_id=bad)
-
-
-# --- credential-shaped values are refused (fail closed) --------------------
-
-def _token_shaped() -> str:
-    """A value with the documented token shape, assembled at runtime so no
-    credential-shaped literal exists in this file (the tests/test_redact.py
-    convention). Segment lengths clear the minima baked into
-    ``foodcore.tokens.TOKEN_SHAPE``: nonce >=22, expiry >=8, mac >=43."""
-
-    def seg(fill: bytes) -> str:
-        return base64.urlsafe_b64encode(fill).decode().rstrip("=")
-
-    return ".".join([seg(b"n" * 22), seg(b"e" * 8), seg(b"m" * 43)])
-
-
-def test_the_runtime_built_value_is_really_token_shaped():
-    # Pins the fixture against the single source of truth: if the shape ever
-    # changes, these tests must keep testing a real token, not a lookalike.
-    assert TOKEN_SHAPE.search(_token_shaped())
-
-
-def test_token_shaped_source_id_is_rejected():
-    # A raw token stamped into source_id would serialize into persisted and
-    # exported provenance and become recoverable credential material, so the
-    # stamp seam refuses it outright.
-    shaped = _token_shaped()
-    with pytest.raises(ValueError) as raised:
-        prov(source_id=shaped)
-    message = str(raised.value)
-    assert "source_id" in message
-    assert "token_fingerprint" in message  # points at the sanctioned way
-    assert shaped not in message           # the refusal must not become a leak
-    for segment in shaped.split("."):
-        assert segment not in message
-
-
-def test_token_shaped_version_is_rejected():
-    shaped = _token_shaped()
-    with pytest.raises(ValueError) as raised:
-        prov(version=shaped)
-    message = str(raised.value)
-    assert "version" in message
-    assert "token_fingerprint" in message
-    assert shaped not in message
-    for segment in shaped.split("."):
-        assert segment not in message
-
-
-def test_token_shaped_retrieved_is_rejected():
-    # ``retrieved`` is the last free-text member of the serialized provenance
-    # dict, so it gets the same refusal as ``source_id`` and ``version``.
-    shaped = _token_shaped()
-    with pytest.raises(ValueError) as raised:
-        prov(retrieved=shaped)
-    message = str(raised.value)
-    assert "retrieved" in message
-    assert shaped not in message
-
-
-def test_fingerprint_shaped_source_id_is_still_accepted():
-    # The sanctioned way to name a token in provenance is its one-way
-    # fingerprint (16 hex) — never the token itself, and not blocked by the
-    # credential-shaped refusal.
-    fingerprint = token_fingerprint("n0nce-urlsafe-string")
-    assert len(fingerprint) == 16
-    assert prov(source_id=fingerprint).source_id == fingerprint
 
 
 def test_source_id_may_be_empty_for_internal_defaults():

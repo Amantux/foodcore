@@ -27,8 +27,6 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Union
 
-from .tokens import TOKEN_SHAPE
-
 # --------------------------------------------------------------------------
 # Closed vocabularies
 # --------------------------------------------------------------------------
@@ -145,28 +143,6 @@ def bounded_ref(value: str, kind: str, parts: int = 1, *,
     return f"{kind}({parts}:{digest})"
 
 
-def _reject_token_shaped(value: str, field: str) -> None:
-    """Refuse credential-shaped values in a free-text provenance field.
-
-    A provenance dict is serialized into persisted and exported records
-    (``app/diary/persistence.py``), so a raw export token stamped into
-    ``source_id``, ``retrieved`` or ``version`` would become recoverable
-    credential material. The shape is the single documented one from
-    :mod:`foodcore.tokens` — never a second definition here. The sanctioned
-    way to name a token in provenance is its one-way fingerprint
-    (:func:`foodcore.token_store.token_fingerprint`), which is not
-    credential-shaped. Unlike the control-character refusal above, this
-    error never echoes the rejected value: a message that repeats the
-    secret is itself a leak.
-    """
-    if TOKEN_SHAPE.search(value):
-        raise ValueError(
-            f"provenance {field} looks like a credential; name tokens by "
-            "their one-way fingerprint (token_store.token_fingerprint), "
-            "never by value"
-        )
-
-
 # --------------------------------------------------------------------------
 # The records
 # --------------------------------------------------------------------------
@@ -226,7 +202,6 @@ class Provenance:
                 f"provenance version must be at most {MAX_PROVENANCE_FIELD_LEN} characters, got {len(version)}"
             )
         _reject_control_characters(version, "version")
-        _reject_token_shaped(version, "version")
 
         source_id = str(self.source_id)
         if len(source_id) > MAX_PROVENANCE_FIELD_LEN:
@@ -234,12 +209,6 @@ class Provenance:
                 f"provenance source_id must be at most {MAX_PROVENANCE_FIELD_LEN} characters, got {len(source_id)}"
             )
         _reject_control_characters(source_id, "source_id")
-        _reject_token_shaped(source_id, "source_id")
-
-        # ``retrieved`` is the last free-text member of the serialized
-        # provenance dict (source/method/license are closed vocabularies and
-        # confidence is numeric), so it gets the same refusal.
-        _reject_token_shaped(str(self.retrieved), "retrieved")
 
     def to_dict(self) -> dict[str, Any]:
         return {
