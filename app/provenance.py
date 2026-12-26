@@ -23,6 +23,7 @@ already happened, so mutating one is always a bug.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any, Union
 
@@ -107,9 +108,41 @@ def _reject_control_characters(value: str, field: str) -> None:
     A newline or escape inside a version or source id would corrupt fingerprints,
     stored keys and log lines, so construction fails loudly instead.
     """
-    for ch in value:
-        if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F:
-            raise ValueError(f"provenance {field} {value!r} contains a control character")
+    if _has_control_character(value):
+        raise ValueError(f"provenance {field} {value!r} contains a control character")
+
+
+def _has_control_character(value: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value)
+
+
+def bounded_ref(value: str, kind: str, parts: int = 1, *,
+                room: int = MAX_PROVENANCE_FIELD_LEN) -> str:
+    """An id or version the ENGINE put together, in a form ``Provenance`` takes.
+
+    The bound and the control-character refusal on ``Provenance`` exist for
+    what a caller hands in. But the engines also build ids of their own out of
+    data — ``food#portion``, ``a+b``, ``calc(...)``, a package's label, a joined
+    version — and those can break the same rules with nobody having passed a
+    bad value. An engine that promises ``Resolved | Unresolved`` must not raise
+    because of an id it chose itself, so every such id goes through here.
+
+    ``value`` comes back unchanged whenever it is inside the bound and free of
+    control characters, which keeps every id that was already valid exactly
+    what it was. Otherwise it becomes ``<kind>(<parts>:<digest>)``: what sort of id it was, how many
+    members it had, and the first 12 hex digits of the SHA-256 of the id that
+    did not fit — stable, short, and still distinct per input. It is a name for
+    the value, not a way back to it.
+
+    ``room`` is for a caller that appends a suffix it wants kept readable.
+
+    This is NOT a way round ``Provenance`` validation: a caller constructing a
+    ``Provenance`` directly is still refused.
+    """
+    if len(value) <= room and not _has_control_character(value):
+        return value
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return f"{kind}({parts}:{digest})"
 
 
 def _reject_token_shaped(value: str, field: str) -> None:

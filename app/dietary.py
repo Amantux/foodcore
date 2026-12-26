@@ -41,7 +41,7 @@ from .allergens import (
     match_phrases,
     tokenize,
 )
-from .provenance import Provenance
+from .provenance import Provenance, bounded_ref
 from .rules import DietaryRuleset, dietary_ruleset
 
 __all__ = [
@@ -313,7 +313,7 @@ def _index_for(ruleset: DietaryRuleset):
 def _provenance(ruleset: DietaryRuleset, rule_id: str, kind: str) -> Provenance:
     return Provenance(
         source=ruleset.source,
-        source_id=rule_id,
+        source_id=bounded_ref(rule_id, "rule"),
         retrieved=ruleset.retrieved,
         method="inferred",
         version=ruleset.version,

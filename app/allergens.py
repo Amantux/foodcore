@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Iterable, Mapping, Sequence
 
-from .provenance import Provenance
+from .provenance import Provenance, bounded_ref
 from .rules import AllergenRuleset, allergen_ruleset
 from .rules.rulesets import CUSTOM_PREFIX, PhraseHit
 
@@ -575,7 +575,7 @@ class _Scan:
 def _provenance(ruleset: AllergenRuleset, rule_id: str, kind: str) -> Provenance:
     return Provenance(
         source=ruleset.source,
-        source_id=rule_id,
+        source_id=bounded_ref(rule_id, "rule"),
         retrieved=ruleset.retrieved,
         method="declared" if kind in _DECLARED_KINDS else "inferred",
         version=ruleset.version,

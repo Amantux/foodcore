@@ -429,3 +429,24 @@ def test_the_allergen_engine_is_the_single_material_boundary_authority():
     v = screen(["almond milk"], SensitivityProfile(allergens=("milk",))).verdict("milk")
     assert v.state is AllergenState.NO_KNOWN_INGREDIENT_IDENTIFIED
     assert v.permitted_under(AvoidancePolicy.PREFERENCE) is True
+
+
+def test_a_long_custom_diet_term_screens_instead_of_raising():
+    """The dietary mirror of the allergen case: key, class and term together
+    make a rule id longer than Provenance allows, out of values that are each
+    within their own limits.
+
+    Mutation-checked 2026-12-25: without bounded_ref in dietary._provenance
+    this raises "provenance source_id must be at most 128 characters".
+    """
+    term = ("cold pressed " * 5)[:55] + "argan oil"
+    custom = CustomDiet(key="my-household-exclusions", label="Mine",
+                        exclusions=(term,))
+
+    screening = screen_diets([f"2 tbsp {term}"], (), custom=custom)
+
+    v = screening.verdict("my-household-exclusions")
+    assert v.state is DietState.INCOMPATIBLE
+    ev = v.evidence[0]
+    assert ev.rule_id.endswith(term) and len(ev.rule_id) > 128
+    assert re.fullmatch(r"rule\(1:[0-9a-f]{12}\)", ev.provenance.source_id)

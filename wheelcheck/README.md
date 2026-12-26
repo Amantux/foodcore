@@ -20,7 +20,9 @@ size == the zip entry's uncompressed size, >= half the measured 6,013,628
 bytes); the source asset exists in the repo; every subpackage on disk (every
 directory with an `__init__.py` under `app/`, plus `app` itself → `foodcore`)
 is present in the artifact; the wheel installs no top-level `app/` entries
-(dual-import hazard — both hosts have their own top-level `app`); and an sdist
+(dual-import hazard — both hosts have their own top-level `app`); the wheel's
+console scripts are exactly `foodcore` (an extra script is an executable on the
+host's PATH and can shadow a system command); and an sdist
 beside the wheel carries the dataset too. Exit 0 = green; any failure prints a
 message and exits 1.
 

@@ -12,6 +12,7 @@ Each failed check prints a clear message to stderr; the exit status is 0 when
 every check passes, 1 when any check fails, 2 on a usage error.
 """
 
+import configparser
 import pathlib
 import re
 import sys
@@ -30,6 +31,15 @@ DATASET_SIZE_MEASURED = 6_013_628
 DATASET_SIZE_FLOOR = DATASET_SIZE_MEASURED // 2  # 3,006,814
 
 RECORD_NAME_RE = re.compile(r"foodcore-[^/]+\.dist-info/RECORD")
+ENTRY_POINTS_NAME_RE = re.compile(r"foodcore-[^/]+\.dist-info/entry_points\.txt")
+
+#: Every console script the wheel may install, and what it runs. Exact, not a
+#: floor: a console script is an executable dropped on the host's PATH, so an
+#: extra one can shadow a system command. `test = "pytest:main"` once did —
+#: both host entrypoints run `gosu app test -w "$DATA_DIR"`, and with that
+#: script installed the call resolved to a pytest launcher in an image that
+#: has no pytest, so the data-dir check failed and the add-on refused to boot.
+ALLOWED_CONSOLE_SCRIPTS = {"foodcore": "foodcore.cli:main"}
 # Equivalent of the glob */data/usda-sr-legacy-2018-04.sqlite.gz: setuptools
 # keeps the package source under <sdist-root>/app/, so the dataset lands at
 # foodcore-<version>/app/data/<dataset> inside the sdist.
@@ -171,6 +181,35 @@ def check_no_top_level_app(namelist: list[str], failures: list[str]) -> None:
         _ok("no top-level app/ entries in the wheel")
 
 
+def check_console_scripts(
+    wheel: zipfile.ZipFile, namelist: list[str], failures: list[str]
+) -> None:
+    """The wheel's console scripts must be exactly ALLOWED_CONSOLE_SCRIPTS."""
+    names = [n for n in namelist if ENTRY_POINTS_NAME_RE.fullmatch(n)]
+    scripts: dict[str, str] = {}
+    if names:
+        parser = configparser.ConfigParser(delimiters=("=",))
+        parser.optionxform = str  # script names are case-sensitive
+        parser.read_string(wheel.read(names[0]).decode("utf-8"))
+        if parser.has_section("console_scripts"):
+            scripts = {k: v.strip() for k, v in parser.items("console_scripts")}
+    if scripts != ALLOWED_CONSOLE_SCRIPTS:
+        extra = sorted(set(scripts) - set(ALLOWED_CONSOLE_SCRIPTS))
+        _fail(
+            failures,
+            f"the wheel's console scripts are {scripts}, expected exactly "
+            f"{ALLOWED_CONSOLE_SCRIPTS}"
+            + (
+                f": {extra} would be installed as executables on the host's "
+                f"PATH, where they can shadow a system command"
+                if extra
+                else ""
+            ),
+        )
+    else:
+        _ok(f"console scripts are exactly {sorted(scripts)}")
+
+
 def check_sdist(wheel_path: pathlib.Path, failures: list[str]) -> None:
     """An sdist must sit beside the wheel in dist/ and carry the dataset."""
     parts = wheel_path.stem.split("-")
@@ -230,6 +269,7 @@ def main(argv: list[str]) -> int:
         check_source_dataset(repo_root, failures)
         check_subpackages_in_wheel(wheel, namelist, repo_root, failures)
         check_no_top_level_app(namelist, failures)
+        check_console_scripts(wheel, namelist, failures)
         check_sdist(wheel_path, failures)
     if failures:
         print(

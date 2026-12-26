@@ -123,7 +123,13 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from .provenance import Provenance, Resolved, Unresolved
+from .provenance import (
+    MAX_PROVENANCE_FIELD_LEN,
+    Provenance,
+    Resolved,
+    Unresolved,
+    bounded_ref,
+)
 
 ALGORITHM_VERSION = "foodcore-nutrition/1"
 
@@ -576,6 +582,16 @@ def _derive(
             if part and part != ALGORITHM_VERSION
         }
     )
+    # Joined, the set grows with the number of distinct sources, and Provenance
+    # bounds a version. Past the bound the dataset versions are named by count
+    # and digest; our own algorithm version always stays readable, because it
+    # is the part that says which rule produced the value.
+    joined = "+".join(versions)
+    if joined:
+        joined = bounded_ref(
+            joined, "versions", len(versions),
+            room=MAX_PROVENANCE_FIELD_LEN - len(ALGORITHM_VERSION) - 1,
+        )
     primary = sources[0] if sources else None
     return Resolved(
         value=_round(value),
@@ -587,7 +603,7 @@ def _derive(
             else (primary.source_id if primary else ""),
             retrieved=retrieved,
             method=method,
-            version="+".join([*versions, ALGORITHM_VERSION]),
+            version="+".join(v for v in (joined, ALGORITHM_VERSION) if v),
             confidence=_round(confidence),
             license=" AND ".join(licenses),
         ),
@@ -819,9 +835,14 @@ def _total(
         mean_conf = sum(_clamp01(p.confidence) for p in provs) / len(provs)
     aggregate_conf = mean_conf * line_fraction
 
-    source_id = "calc(" + ",".join(
-        sorted({f"{p.source}:{p.source_id}" for p in provs})
-    ) + ")"
+    members = sorted({f"{p.source}:{p.source_id}" for p in provs})
+    # The list grows with the recipe, and Provenance bounds source_id — a
+    # bound meant for what callers pass IN, which this id is not. Listing every
+    # member would make a long recipe raise instead of total (eleven six-digit
+    # USDA foods is already 137 characters), so past the bound the members are
+    # named by count and digest. Each contributor's own provenance is still on
+    # ``RecipeNutrition.lines``.
+    source_id = bounded_ref("calc(" + ",".join(members) + ")", "calc", len(members))
     resolved = _derive(
         sum(o.values[nid].value for o in contributors),
         unit,
@@ -830,8 +851,9 @@ def _total(
         # A summed total came from no single provider, so `internal` — the
         # vocabulary's slot for foodcore's own derivations — is the honest
         # value. Nothing is lost: source_id above is the sorted composite of
-        # every contributing "<source>:<id>", so the inputs stay traceable, and
-        # `version` already names the module that did the arithmetic.
+        # every contributing "<source>:<id>" (or their count and digest), so
+        # the inputs stay traceable, and `version` already names the module
+        # that did the arithmetic.
         source="internal",
         source_id=source_id,
     )

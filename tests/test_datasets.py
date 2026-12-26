@@ -1,6 +1,7 @@
 """Dataset loading behaviour, exercised through the public surface a host app
 and the engines use: ``load_dataset`` / ``Dataset`` / ``build_dataset``."""
 import os
+import re
 
 import pytest
 
@@ -1283,3 +1284,63 @@ def test_datasets_module_does_not_import_an_engine_at_module_scope():
                 f"({', '.join(sorted(engines))}) may only be imported inside "
                 "a rule body"
             )
+
+
+# --- ids longer than Provenance allows --------------------------------------
+# A dataset's ids are whatever its provider issued, and the engine joins two of
+# them into ``food#portion``. Neither is a value a caller passed, so neither
+# may make a lookup raise. Mutation-checked 2026-12-25: without bounded_ref at
+# the two call sites in datasets.py, all four tests below raise ValueError.
+
+def write_long_id_dataset(path, food_id, row_id):
+    key = f"off:{food_id}"
+    build_dataset(
+        path,
+        sources=[SourceRecord("off", "x", "2025-04-01", "ODbL-1.0")],
+        foods=[{"key": key, "name": "Flour, wheat, white", "provider": "off",
+                "source_id": food_id}],
+        portions=[{"food_key": key, "measure": "Cup", "grams": 125.0,
+                   "method": "measured", "confidence": 0.95, "source_id": row_id}],
+        nutrients=[{"food_key": key, "nutrient": "Calories", "per_100g": 364.0,
+                    "unit": "kcal", "method": "measured", "confidence": 0.95,
+                    "source_id": row_id}],
+        builder="test",
+    )
+    return load_dataset(str(path), allow_minimal=False), key
+
+
+@pytest.mark.parametrize("food_id, row_id", [
+    ("sku-" + "9" * 66, "row-" + "7" * 66),        # two 70-character ids
+    ("0123456789012", "portion-" + "a" * 120),     # a barcode and a long row id
+    ("0123456789012", "row\t7"),                   # a tab in a row id
+])
+def test_portion_grams_resolves_when_the_joined_id_would_be_refused(
+        tmp_path, food_id, row_id):
+    dataset, key = write_long_id_dataset(tmp_path / "fc.sqlite", food_id, row_id)
+
+    got = dataset.portion_grams(key, "cup", version=VERSION)
+
+    assert got.resolved and got.value == 125.0
+    assert re.fullmatch(r"row\(2:[0-9a-f]{12}\)", got.provenance.source_id)
+    # Everything else about the citation is what the file says.
+    assert (got.provenance.source, got.provenance.license) == ("off", "ODbL-1.0")
+
+
+@pytest.mark.parametrize("row_id", ["n" * 129, "n\t1"])
+def test_nutrient_per_100g_resolves_when_the_row_id_would_be_refused(
+        tmp_path, row_id):
+    dataset, key = write_long_id_dataset(tmp_path / "fc.sqlite", "1", row_id)
+
+    got = dataset.nutrient_per_100g(key, "calories", version=VERSION)
+
+    assert got.resolved and got.value == 364.0
+    assert re.fullmatch(r"row\(1:[0-9a-f]{12}\)", got.provenance.source_id)
+
+
+def test_ids_that_fit_are_cited_verbatim(tmp_path):
+    dataset, key = write_long_id_dataset(tmp_path / "fc.sqlite", "168894", "p1")
+
+    assert dataset.portion_grams(
+        key, "cup", version=VERSION).provenance.source_id == "168894#p1"
+    assert dataset.nutrient_per_100g(
+        key, "calories", version=VERSION).provenance.source_id == "p1"
