@@ -2,7 +2,7 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
-## 0.3.1 (unreleased)
+## 0.3.1 (2026-12-26)
 
 British and other everyday names. No weight changes for a food you already
 store by key.
