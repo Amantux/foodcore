@@ -756,7 +756,10 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
         if not match.confident:
             return Unresolved(
                 "ambiguous_food",
-                f'"{parsed.food_text}" matches several foods; choose one:',
+                (f'"{parsed.food_text}" matches several foods; choose one:'
+                 if len(match.candidates) > 1 else
+                 f'"{parsed.food_text}" only loosely matches one food; '
+                 "confirm it:"),
                 # The option VALUE is the food KEY, not the source_id:
                 # portion_grams, food_record and food all take the key, so a
                 # host re-asks with opt.value and never parses the sentence

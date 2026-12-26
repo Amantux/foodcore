@@ -59,6 +59,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -452,7 +453,28 @@ class FoodMatch:
 #: rule: a stronger kind of match always beats a pile of weaker ones.
 _SCORE_HEAD_EXACT = 100     # query IS the head noun ("butter" -> "Butter, salted")
 _SCORE_HEAD_SUBSET = 70     # query inside the head ("butter" -> "Peanut butter, ...")
+_SCORE_SEGMENTS = 70        # query is whole segments ("sesame oil" -> "Oil, sesame, ...")
 _SCORE_ANYWHERE = 50        # query somewhere in the full description
+
+#: Words that say a food has been turned into a different one. A row declaring
+#: one the query never mentioned is not what was asked for, however well the
+#: rest lines up: "napa cabbage" is not "Cabbage, napa, cooked", and "sliced
+#: apples" is not "Apples, canned, sweetened, sliced". "dried" is absent on
+#: purpose: USDA files a dried herb as "Spices, oregano, dried", and the bare
+#: word means that one.
+_TRANSFORMED = frozenset({"cooked", "pickled", "canned", "frozen"})
+
+#: First segments that are a filing category rather than a food, as tokens. Any
+#: OTHER first segment is the food itself, so a query that leaves it out is
+#: asking for something else: "cooked honey" is not "Ham, honey, smoked, cooked".
+_CATEGORIES = frozenset({
+    ("spice",), ("nut",), ("seed",), ("cheese",), ("sauce",), ("soup",),
+    ("beverage",), ("candy",), ("cereal",), ("leavening", "agent"), ("melon",),
+})
+
+#: USDA writes a name as segments: "Oil, sesame, salad or cooking", with
+#: synonyms in brackets or either side of "or" ("Lettuce, cos or romaine").
+_SEGMENT_RE = re.compile(r"[,()]|\bor\b")
 
 
 #: Every column ``_record`` needs. One constant so a new column cannot be added
@@ -467,6 +489,23 @@ _FOOD_ROW_SELECT = "SELECT key, name, provider, source_id FROM food"
 #: them; materialising every food that merely contains the query tokens would
 #: make a one-word query on a 300k-row export read the whole table.
 _MAX_CANDIDATES = 10
+
+
+def _names_whole_segments(query: set[str], description: str) -> bool:
+    """True when the query is made of WHOLE segments of a description.
+
+    What separates "Spices, paprika" for "paprika" from "Snacks, potato chips,
+    made from dried potatoes, sour-cream and onion-flavor" for "dried onions":
+    in the first the words are the row's own name parts, in the second they are
+    fragments of unrelated phrases.
+    """
+    segments = [tokenise(s) for s in _SEGMENT_RE.split(description.lower())]
+    if segments[0] not in _CATEGORIES and not set(segments[0]) <= query:
+        return False
+    asked = query | {"cooked"} if "boiled" in query else query
+    if _TRANSFORMED & set(tokenise(description)) - asked:
+        return False
+    return set().union(*(s for s in segments if set(s) <= query)) == query
 
 
 def _token_index(text: str) -> str:
@@ -766,8 +805,9 @@ class Dataset:
         """Confidence-tiered name resolution. Refuses rather than guesses.
 
         The load-bearing rule is **unique full-token coverage**: candidates must
-        contain EVERY token of the query, and if exactly one food does, that is
-        the answer. It falls out of this that "rice" is ambiguous (raw rice and
+        contain EVERY token of the query, and one of them must be clearly better
+        evidence than the rest. A lone candidate still has to clear the same
+        floor: "dried onions" is contained only in a bag of crisps. It falls out of this that "rice" is ambiguous (raw rice and
         cooked rice both contain "rice", and they weigh 185 g and 158 g per cup)
         while "cooked rice" is not — which is precisely spec FR-01's rule that
         raw and cooked must not merge, rather than a rule bolted on beside it.
@@ -807,6 +847,8 @@ class Dataset:
                 score = _SCORE_HEAD_EXACT
             elif set(q) <= set(head):
                 score = _SCORE_HEAD_SUBSET
+            elif _names_whole_segments(set(q), row["name"]):
+                score = _SCORE_SEGMENTS
             else:
                 score = _SCORE_ANYWHERE
             scored.append((row, score))
@@ -814,11 +856,11 @@ class Dataset:
         scored.sort(key=lambda rs: (-rs[1], len(tokenise(rs[0]["name"])), rs[0]["name"]))
         if not scored:
             return FoodMatch(query=query, confident=False, candidates=())
-        if len(scored) == 1:
-            confident = True
-        else:
-            top, second = scored[0][1], scored[1][1]
-            confident = top >= _SCORE_HEAD_SUBSET and (top - second) >= 30
+        # The floor holds for a lone candidate too: being the only row to
+        # contain the words is not evidence that the words name it.
+        top = scored[0][1]
+        second = scored[1][1] if len(scored) > 1 else 0
+        confident = top >= _SCORE_HEAD_SUBSET and (top - second) >= 30
         candidates = tuple((self._record(row), score)
                            for row, score in scored[:_MAX_CANDIDATES])
         return FoodMatch(query=query, confident=confident, candidates=candidates)

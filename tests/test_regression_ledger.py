@@ -58,6 +58,18 @@ LEDGER = [
             "test_no_detail_contains_a_machine_artifact"
         ),
     ),
+    Regression(
+        pr="#56",
+        idea="lone-candidate floor",
+        invariant=(
+            "resolve_food is confident only on evidence that the words NAME "
+            "the food; being the only row to contain them is not evidence"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_lone_candidate_still_needs_evidence"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

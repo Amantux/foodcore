@@ -36,7 +36,7 @@ from __future__ import annotations
 
 #: Bumped whenever a mapping changes meaning. Reaches Provenance.version, so a
 #: stored conversion can be traced to the assumption that produced it.
-VERSION = "household/2026.10.2"
+VERSION = "household/2026.12.1"
 
 #: Deliberately lower than a direct catalogue match (0.9) and than a derived
 #: density (0.8): this is a convention about language, sitting on top of a
@@ -201,6 +201,32 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
              "RAW is the critical half: a cup of cooked rice weighs a quarter "
              "less, and a recipe measuring rice measures it dry"),
     "salt": ("173468", "Salt, table", "exact"),
+
+    # --- names whose one row the matcher sees but cannot be sure of ---
+    #
+    # `resolve_food` holds a lone candidate to the same floor as any other, so
+    # a cook's name that USDA spells as part of a longer phrase no longer
+    # resolves there. Each of these reached the row below before that floor.
+    "cake flour": ("169723", "Wheat flour, white, cake, enriched", "the only cake flour row"),
+    "dry yeast": ("175043", "Leavening agents, yeast, baker's, active dry",
+                  "the only dry baker's yeast row; the other is compressed"),
+    "condensed milk": ("171275", "Milk, canned, condensed, sweetened",
+                       "condensed milk is sold canned and sweetened"),
+    "sweetened condensed milk": ("171275", "Milk, canned, condensed, sweetened",
+                                 "as written on the can"),
+    "tomato paste": ("170459", "Tomato products, canned, paste, without salt added",
+                     "262 g/cup; the only tomato paste row"),
+    "crushed tomatoes": ("170501", "Tomatoes, crushed, canned",
+                         "crushed tomatoes are a canned product"),
+    "dehydrated onions": ("170002", "Onions, dehydrated flakes", "the only dehydrated row"),
+    "scallions": ("170005", "Onions, spring or scallions (includes tops and bulb), raw",
+                  "named in the description"),
+    "fresh dill": ("172233", "Dill weed, fresh", "the leaf; dried is filed under Spices"),
+    "kimchi": ("170392", "Cabbage, kimchi", "exact"),
+    "ghee": ("171314", "Butter, Clarified butter (ghee)", "named in the description"),
+    "cumin": ("170923", "Spices, cumin seed",
+              "the only cumin row; its spoon weights are for whole seed, so "
+              "the qualifier rule still asks"),
 
     # --- cooked forms, which are genuinely different foods ---
     #

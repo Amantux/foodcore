@@ -515,7 +515,12 @@ def test_naming_the_state_resolves_it(dataset, query, fdc_id):
 def test_dry_and_cooked_oats_also_stay_apart(dataset):
     assert not dataset.resolve_food("oats").confident
     assert dataset.resolve_food("dry oats").confident
-    assert dataset.resolve_food("cooked oats").confident
+    # "cooked with water (…)" is a phrase, not a name part, so this is offered
+    # rather than assumed — as it always was against the shipped dataset, which
+    # has several cooked oats.
+    cooked = dataset.resolve_food("cooked oats")
+    assert not cooked.confident
+    assert "cooked" in cooked.candidates[0][0].states
 
 
 def test_a_substring_is_not_evidence_of_being_the_same_substance(dataset):

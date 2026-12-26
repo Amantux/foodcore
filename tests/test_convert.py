@@ -417,7 +417,9 @@ def test_raw_and_cooked_rice_convert_to_different_weights(dataset):
 
 def test_dry_and_cooked_oats_also_differ(dataset):
     dry = convert_text("1 cup dry oats", "g", dataset=dataset)
-    cooked = convert_text("1 cup cooked oats", "g", dataset=dataset)
+    cooked = convert_text("1 cup cooked oats", "g", dataset=dataset,
+                          food_key=dataset.resolve_food("cooked oats")
+                          .candidates[0][0].key)
     approx(dry.value, 81.0)
     approx(cooked.value, 234.0)
 
