@@ -229,17 +229,36 @@ def tokenize(raw: str) -> tuple[str, ...]:
     return tuple(_singularize(w) for w in normalize_text(raw).split() if w)
 
 
-#: Stands in the tokens for punctuation that may part two foods. No rule phrase
-#: holds it, so nothing matches across it.
+#: Stands in the tokens for whatever may part two foods. No rule phrase holds
+#: it, so nothing matches across it.
 BREAK = ","
-#: What may stand inside one food's name: spaces, quotes, and a tight hyphen.
-_WITHIN_RE = re.compile(r"""[^\S\r\n]*['"`\u00b4\u2018-\u201f*_\u00ae\u00a9]*[^\S\r\n]*|[-\u2010-\u2015]""")
+#: All that may stand inside one food's name: spaces, apostrophes, hyphens and
+#: the en dash. Any other character that is no letter or digit is a break, so
+#: one nobody thought of parts two foods rather than joins them.
+_INSIDE_A_NAME = {
+    " ": " ", "\u00a0": " ", "\u202f": " ", "\u3000": " ",
+    "'": "'", "\u2018": "'", "\u2019": "'", "\u02bc": "'", "\uff07": "'",
+    "-": "-", "\u2010": "-", "\u2011": "-", "\u2013": "-",
+}
+#: A hyphen only when tight: "low-fat", not "rice - milk".
+_WITHIN_RE = re.compile(r" +|'|' +| +'|-")
+
+
+@functools.lru_cache(maxsize=4096)
+def _letters_or_break(char: str) -> str:
+    """One lowercased character as :func:`normalize_text` reads it."""
+    if char in _INSIDE_A_NAME:
+        return _INSIDE_A_NAME[char]
+    if unicodedata.combining(char):
+        return ""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", char)
+                    if not unicodedata.combining(c))
+    return _NONWORD_RE.sub(BREAK, plain)
 
 
 def _with_breaks(raw: str) -> str:
-    """:func:`normalize_text`, with a :data:`BREAK` where punctuation was."""
-    low = unicodedata.normalize("NFKD", raw or "").lower()
-    low = "".join(c for c in low if not unicodedata.combining(c))
+    """:func:`normalize_text`, with a :data:`BREAK` where two foods may part."""
+    low = "".join(map(_letters_or_break, (raw or "").strip().lower()))
     return " ".join(_NONWORD_RE.sub(
         lambda run: " " if _WITHIN_RE.fullmatch(run.group()) else f" {BREAK} ",
         _GLUED_UNIT_RE.sub(" ", low)).split())

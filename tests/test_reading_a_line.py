@@ -1,9 +1,18 @@
 """How a line is read before any rule applies: punctuation, and harmless words."""
 import re
+import sys
+import unicodedata
 
 import pytest
 
-from foodcore.allergens import IngredientRef, SensitivityProfile, screen
+from foodcore.allergens import (
+    BREAK,
+    IngredientRef,
+    SensitivityProfile,
+    screen,
+    tokenize,
+    tokens_apart,
+)
 from foodcore.dietary import screen_diets
 from foodcore.rules import allergen_ruleset, allergens_v1, dietary_ruleset
 from foodcore.rules.household_v1 import plant_dairy
@@ -31,15 +40,43 @@ def test_two_foods_with_a_comma_are_not_reported_clear_as_one(text, hidden):
 
 
 @pytest.mark.parametrize("sep", [", ", ",", "; ", ": ", " / ", " & ", " + ", " - ", " \u2013 ",
-                                 "\n", " | ", ". ", " (", "\uff0c", "\u3001", " \u2022 "])
+                                 "\n", " | ", ". ", " (", "\uff0c", "\u3001", " \u2022 ",
+                                 "\t", "\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\u2014",
+                                 "\u2015", "\n* ", " * ", " \u201e", " \u201a", " _ ", "\u00b4"])
 def test_any_punctuation_may_part_two_foods(sep):
     states = _states(f"rice{sep}milk")
-    assert states["milk"] == "unknown" and states["vegan"] == "unknown"
+    assert {states[k] for k in ("milk", "vegan", "dairy_free")} == {"unknown"}
+
+
+#: Written out: a character joins two foods only if somebody put it here.
+JOINS = {" ", "\u00a0", "\u202f", "\u3000", "'", "\u2018", "\u2019", "\u02bc", "\uff07",
+         "-", "\u2010", "\u2011", "\u2013"}
+
+
+def test_every_other_character_parts_two_foods():
+    """Every separator, control, punctuation mark and symbol in Unicode, tight and
+    spaced. Mutation-checked: a tab and an em dash used to join."""
+    checked = 0
+    for char in map(chr, range(sys.maxunicode + 1)):
+        if unicodedata.category(char)[0] not in "ZCPS" or unicodedata.category(char) == "Cn":
+            continue
+        checked += 1
+        assert (tokens_apart(f"rice{char}milk") == ("rice", "milk")) is (char in JOINS), hex(ord(char))
+        if char not in JOINS:
+            assert tokens_apart(f"rice {char} milk") != ("rice", "milk"), hex(ord(char))
+    assert checked > 5000
+
+
+def test_the_breaks_are_counted_on_the_same_words():
+    """The second reading differs in its breaks only, whatever the character."""
+    for char in map(chr, range(sys.maxunicode + 1)):
+        text = f"5{char} rice{char}a, {char}milk"
+        assert tuple(t for t in tokens_apart(text) if t != BREAK) == tokenize(text), hex(ord(char))
 
 
 @pytest.mark.parametrize("text", [
-    "rice milk", "rice-milk", "rice  milk", "\u201crice\u201d milk", "'butter' beans",
-    "Rice\u00ae milk", "rice milk, unsweetened", "1 cup butter beans, drained",
+    "rice milk", "rice-milk", "rice  milk", "'butter' beans", "rice\u00a0milk",
+    "rice\u2011milk", "rice milk, unsweetened", "1 cup butter beans, drained",
     "butter beans (1 can)", "coconut oil, melted", "chickpea flour, sifted"])
 def test_one_food_with_a_note_is_still_fully_read(text):
     """Mutation-checked: the comma has to fall inside the name."""
