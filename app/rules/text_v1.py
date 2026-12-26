@@ -40,6 +40,23 @@ FOOD_EMOJI: tuple[tuple[int, int], ...] = (
     (0x1FAD0, 0x1FADF), (0x2615, 0x2615),
 )
 
+#: Units that also start a listed name: "200 gram flour" is wheat, "gram flour"
+#: is chickpea, and "2 glasses noodles" are not glass noodles. A test puts every
+#: unit in front of every name, so a new pair shows up there.
+UNITS_IN_NAMES: frozenset[str] = frozenset({"gram", "glass"})
+
+#: Numbers in words. Before one of :data:`UNITS_IN_NAMES` they make it the unit.
+NUMBER_WORDS: frozenset[str] = frozenset({
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "sixty",
+    "seventy", "eighty", "ninety", "hundred", "hundreds", "thousand", "dozen", "few",
+    "several", "couple", "many",
+})
+#: Before one of them these may count it or not: "a gram flour".
+MAYBE_NUMBERS: frozenset[str] = frozenset({
+    "a", "an", "half", "quarter", "third", "per", "each", "x",
+})
+
 STOP_WORDS: frozenset[str] = frozenset({
     # quantities and units
     "g", "gram", "grams", "kg", "kilo", "kilos", "mg", "ml", "l", "litre",

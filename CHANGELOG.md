@@ -9,13 +9,21 @@ What a host app will notice. Rule and dataset-schema history is in the README.
 - **Safety: punctuation no longer joins two foods into one.** "1 cup rice, milk"
   was read as rice milk and "butter, beans" as butter beans, so milk was reported
   as nothing found. The same went for "coconut, oil", "chickpeas, flour" and any
-  listed name, with a comma, "&", "/", a bracket, a tab or a new line in it: only
-  spaces, apostrophes, hyphens and a tight en dash may stand inside a name. USDA writes
+  listed name, with a comma, "&", "/", a bracket, a tab, two spaces or a new line in it:
+  only a space, an apostrophe or a tight hyphen may stand inside a name. USDA writes
   one food that way too, so the line is now `unknown` for whatever is not named,
   and says "may be one food or more than one". Names in the other order ("milk,
   coconut") and notes after a name ("rice milk, unsweetened") keep their answers.
   No verdict got weaker. **Screen stored recipes again** if a clear answer is kept.
 
+- **Safety: "200 grams flour" is wheat flour.** It was read as gram flour, which is
+  chickpea, and was clear of wheat and gluten. After an amount, or written "grams",
+  it is the unit. "Gram flour" and "200 g gram flour" are still chickpea flour, and
+  where it could be either ("a gram flour") the line is `unknown`. "2 glasses
+  noodles" had the same fault.
+- **A word in front no longer breaks up a longer name.** "Dried egg noodles" and
+  "fried fish sticks" were only possibly wheat, and "wild rice cracker" was clear
+  of soy: "dried egg" and "wild rice" were matched first.
 - **Ordinary notes no longer leave a line "not fully read".** "Plus" was on the
   list of harmless words but looked up as "plu"; lengthways and this had
   the same fault. Added: at, temp, least, packed, firmly, loosely,

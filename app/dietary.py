@@ -39,11 +39,9 @@ from .allergens import (
     SensitivityProfile,
     build_phrase_index,
     explained,
-    match_phrases,
     quoted,
-    read_across,
-    tokenize,
-    tokens_apart,
+    read_names,
+    words_of,
 )
 from .provenance import Provenance, bounded_ref
 from .rules import DietaryRuleset, dietary_ruleset
@@ -348,15 +346,14 @@ def _scan(
     label = f"{path} → {ing.text}" if path else ing.text
     scan = _Scan(label=label)
     index, max_words = _index_for(ruleset)
-    matches, _leftover = match_phrases(tokenize(ing.text), index, max_words)
+    matches, also = read_names(ing.text, words_of(ing.text), index, max_words)
     for match in matches:
         for cls in match.value:  # type: ignore[attr-defined]
             scan.hits.append((cls, match.phrase))
-    across = read_across(ing.text, matches)
-    if across:
-        apart, _leftover = match_phrases(tokens_apart(ing.text), index, max_words)
-        if {c for m in apart for c in m.value} - {c for c, _ in scan.hits}:  # type: ignore[attr-defined]
-            scan.unscreened = (across,)
+    for how, why in also.items():
+        other, _ = read_names(ing.text, words_of(ing.text, how), index, max_words, how)
+        if {c for m in other for c in m.value} - {c for c, _ in scan.hits}:  # type: ignore[attr-defined]
+            scan.unscreened += (why,)
     scans = [scan]
     for component in ing.components:
         scans.extend(_scan(component, ruleset, path=label))

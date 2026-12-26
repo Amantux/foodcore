@@ -66,6 +66,7 @@ from enum import Enum
 from typing import Iterable, Mapping, Sequence
 
 from .provenance import Provenance, bounded_ref
+from . import units
 from .rules import AllergenRuleset, allergen_ruleset
 from .rules import text_v1
 from .rules.rulesets import CUSTOM_PREFIX, PhraseHit
@@ -232,16 +233,17 @@ def tokenize(raw: str) -> tuple[str, ...]:
 #: Stands in the tokens for whatever may part two foods. No rule phrase holds
 #: it, so nothing matches across it.
 BREAK = ","
-#: All that may stand inside one food's name: spaces, apostrophes, hyphens and
-#: the en dash. Any other character that is no letter or digit is a break, so
+#: All that may stand inside one food's name: a space, an apostrophe, a tight
+#: hyphen. Any other character that is no letter or digit is a break, so
 #: one nobody thought of parts two foods rather than joins them.
 _INSIDE_A_NAME = {
     " ": " ", "\u00a0": " ", "\u202f": " ", "\u3000": " ",
     "'": "'", "\u2018": "'", "\u2019": "'", "\u02bc": "'", "\uff07": "'",
-    "-": "-", "\u2010": "-", "\u2011": "-", "\u2013": "-",
+    "-": "-", "\u2010": "-", "\u2011": "-",
 }
-#: A hyphen only when tight: "low-fat", not "rice - milk".
-_WITHIN_RE = re.compile(r" +|'|' +| +'|-")
+#: One space, since a column of a list is parted by more, and a hyphen only when
+#: tight: "low-fat", not "rice - milk".
+_WITHIN_RE = re.compile(r" ?'?|' |-")
 
 
 @functools.lru_cache(maxsize=4096)
@@ -330,36 +332,126 @@ def _breaks(text: str) -> set[int]:
     return breaks
 
 
-def read_across(text: str, matches: Sequence[PhraseMatch], start: int = 0) -> str:
-    """Why ``text`` may name more foods than ``matches`` say, or "".
-
-    "Rice, milk" matches "rice milk", and may as well be rice and milk. USDA
-    writes one food that way too ("chickpeas, flour"), so nothing here can tell
-    which: a caller reads the text again with its breaks and must not call the
-    line clear of what either reading holds. ``start`` is the first match's
-    offset in the tokens of the whole text.
-    """
-    if all(match.length == 1 for match in matches):
-        return ""
-    breaks = _breaks(text)
-    for match in matches:
-        first = start + match.start
-        # "Half & half" is written with its own.
-        if (breaks & set(range(first + 1, first + match.length))
-                and BREAK not in _with_breaks(match.phrase)):
-            return f"{match.phrase!r} may be one food or more than one"
-    return ""
+def _read_across(breaks: set[int], match: PhraseMatch) -> bool:
+    """Whether punctuation stands inside the match. "Half & half" has its own."""
+    return (match.length > 1
+            and bool(breaks & set(range(match.start + 1, match.start + match.length)))
+            and BREAK not in _with_breaks(match.phrase))
 
 
-def tokens_apart(text: str) -> tuple[str, ...]:
-    """:func:`tokenize`, with a :data:`BREAK` where punctuation was."""
-    return tuple(_singularize(w) for w in _with_breaks(text).split())
+def words_of(text: str, how: str = "") -> tuple[str, ...]:
+    """The words of the text, plurals kept, with a :data:`BREAK` where two foods
+    may part if it is read :data:`APART`."""
+    return tuple((_with_breaks(text) if how == APART else normalize_text(text)).split())
 
 
 @functools.lru_cache(maxsize=8)
 def _folded(words: frozenset[str]) -> frozenset[str]:
     """``words`` as written and as :func:`tokenize` leaves them ("plus" is "plu")."""
     return words | {_singularize(w) for w in words}
+
+
+#: The other ways to read a line, when the first one may be wrong.
+APART = "apart"      # no name across punctuation: "rice, milk" is not rice milk
+SHORT = "short"      # the first name kept: "dried banana" + "bread"
+MEASURE = "measure"  # a unit, not part of a name: "a gram" + "flour"
+
+_UNITS = _folded(frozenset({
+    *units.VOLUME_ML, *units.MASS_G, *units.COUNT_UNITS, *units.PACKAGE_UNITS,
+    *units._UNIT_ALIASES,
+})) - {"whole", "fruit", "item", "unit"}
+_NUMBERS = _folded(text_v1.NUMBER_WORDS)
+#: "1. gram flour" is the first of a list.
+_LIST_NUMBER_RE = re.compile(r"\s*\(?[0-9]{1,2}[.)]\s")
+
+
+def _measures(text: str, words: Sequence[str], start: int = 0) -> tuple[set[int], set[int]]:
+    """The words that are units though a name starts with them, and those that may
+    be. ``start`` is the offset of ``words`` in the whole text."""
+    sure: set[int] = set()
+    maybe: set[int] = set()
+    for i, word in enumerate(words):
+        unit = _singularize(word)
+        if unit not in text_v1.UNITS_IN_NAMES:
+            continue
+        if word != unit:          # "grams", "glasses"
+            sure.add(i)
+            continue
+        folded = unicodedata.normalize("NFKD", text)
+        percents = {len(tokenize(folded[:m.start()])) - 1 for m in re.finditer("%", folded)}
+        beside = True
+        for j in range(i - 1, -1, -1):
+            before = _singularize(words[j])
+            at = start + sum(w != BREAK for w in words[:j])
+            if before == BREAK or at in percents:
+                continue
+            if _NUMERIC_RE.match(before) or before in _NUMBERS:
+                first = at == 0 and _LIST_NUMBER_RE.match(folded)
+                (sure if beside and not first else maybe).add(i)
+                break
+            if beside and before in text_v1.MAYBE_NUMBERS:
+                maybe.add(i)
+                break
+            if before in _UNITS or before not in _folded(text_v1.STOP_WORDS):
+                break
+            beside = False
+    return sure, maybe
+
+
+def read_names(
+    text: str,
+    words: Sequence[str],
+    index: Mapping[tuple[str, ...], tuple[str, object]],
+    max_words: int,
+    how: str = "",
+    start: int = 0,
+) -> tuple[tuple[PhraseMatch, ...], dict[str, str]]:
+    """The listed names in ``words``, and why another reading may be right.
+
+    :func:`match_phrases` with three more rules. A harmless word does not keep a
+    name from a longer one ("dried banana bread" is banana bread). A unit after
+    an amount starts no name ("200 gram flour"). And where the line can be read
+    another way, the result says which (:data:`APART`, :data:`SHORT` or
+    :data:`MEASURE`) and why: a caller reads it again with ``how`` and must not
+    call it clear of what either reading holds.
+
+    ``start`` is the offset of ``words`` in the tokens of the whole ``text``.
+    """
+    tokens = tuple(_singularize(w) for w in words)
+    sure, maybe = _measures(text, words, start)
+    taken = sure | maybe if how == MEASURE else sure
+    passing = _folded(text_v1.STOP_WORDS) | _folded(allergen_ruleset().process)
+    also: dict[str, str] = {}
+
+    def longest(i: int, limit: int) -> int:
+        if i in taken:
+            limit = 1
+        return next((width for width in range(min(limit, max_words, len(tokens) - i), 0, -1)
+                     if tokens[i:i + width] in index), 0)
+
+    matches: list[PhraseMatch] = []
+    i = 0
+    while i < len(tokens):
+        width = longest(i, max_words)
+        for j in range(i + 1, i + width) if how != SHORT else ():
+            if tokens[j - 1] not in passing:
+                break
+            if longest(j, max_words) > i + width - j:
+                also[SHORT] = f"{index[tokens[i:i + width]][0]!r} may be read two ways"
+                width = longest(i, j - i)
+                break
+        if width:
+            phrase, value = index[tokens[i:i + width]]
+            matches.append(PhraseMatch(phrase, i, width, value))
+            if width > 1 and i in maybe:
+                also[MEASURE] = f"{phrase!r} may be read two ways"
+        i += width or 1
+    if any(m.length > 1 for m in matches):
+        breaks = {at - start for at in _breaks(text)}
+        for match in matches:
+            if _read_across(breaks, match):
+                also.setdefault(APART, f"{match.phrase!r} may be one food or more than one")
+    return tuple(matches), {} if how else also
 
 
 _INDEX_CACHE: dict[str, tuple[dict[tuple[str, ...], tuple[str, object]], int]] = {}
@@ -487,7 +579,8 @@ def _changes_the_food(tokens: Sequence[str], matches: Sequence[PhraseMatch], bre
         if i in owner:
             continue
         if token == "chunk" and any(_is_flesh(m, ruleset) for m in matches):
-            if "into" not in passed_over(i, -1)[1]:
+            before = passed_over(i, -1)[1]
+            if "into" not in before and not {"cut", "in"} <= before:
                 return token
         if token in ("dry", "dried"):
             # "Apple, dry white wine" says nothing about the apple.
@@ -947,7 +1040,7 @@ def _unread(text: str) -> str:
     letters; any other, and half a character, is a word it did not see."""
     folded = unicodedata.normalize("NFKD", text)
     if any(c == "\ufffd" or unicodedata.category(c) == "Cs"
-           or (unicodedata.category(c)[0] == "L" and not c.isascii()) for c in folded):
+           or (unicodedata.category(c)[0] in "LN" and not c.isascii()) for c in folded):
         return "unrecognised: characters that cannot be read"
     if any(lo <= ord(c) <= hi for c in text for lo, hi in text_v1.FOOD_EMOJI):
         return "unrecognised: a picture of a food"
@@ -961,12 +1054,18 @@ def _scan_ingredient(
 ) -> list[_Scan]:
     """One ``_Scan`` per screened line (a compound yields its components too)."""
     label = f"{path} → {ing.text}" if path else ing.text
-    scan, across = _scan_text(ing, ruleset, label)
-    if across:
-        apart, _ = _scan_text(ing, ruleset, label, apart=True)
-        if set(apart.matched) - set(scan.matched):
-            scan.unscreened.append(across)
-        scan.unscreened += [r for r in apart.unscreened if r not in scan.unscreened]
+    scan, also = _scan_text(ing, ruleset, label)
+    for how, why in also.items():
+        other, _ = _scan_text(ing, ruleset, label, how)
+        if set(other.matched) - set(scan.matched):
+            scan.unscreened.append(why)
+        if how == SHORT:
+            # What dried banana may hold, dried banana bread may hold.
+            for allergen, evidence in other.matched.items():
+                for ev in evidence:
+                    if ev.contributes is AllergenState.MAY_CONTAIN and allergen not in scan.matched:
+                        scan.add(allergen, ev)
+        scan.unscreened += [r for r in other.unscreened if r not in scan.unscreened]
     scans = [scan]
     for component in ing.components:
         scans.extend(_scan_ingredient(component, ruleset, path=label))
@@ -974,10 +1073,10 @@ def _scan_ingredient(
 
 
 def _scan_text(
-    ing: IngredientRef, ruleset: AllergenRuleset, label: str, apart: bool = False,
-) -> tuple[_Scan, str]:
-    """The line's own text, and why it may name more foods than were matched.
-    ``apart`` reads it as those foods: no entry matches across punctuation."""
+    ing: IngredientRef, ruleset: AllergenRuleset, label: str, how: str = "",
+) -> tuple[_Scan, dict[str, str]]:
+    """The line's own text read one way, and why another may be right: see
+    :func:`read_names`."""
     scan = _Scan(label=label)
     index, max_words = _index_for(ruleset)
 
@@ -988,18 +1087,17 @@ def _scan_text(
         ))
 
     main, precaution = _split_precaution(
-        _with_breaks(ing.text) if apart else normalize_text(ing.text),
+        " ".join(words_of(ing.text, how)),
         ruleset.precaution_markers)
     main_tokens = tuple(_singularize(w) for w in main.split() if w)
     precaution_tokens = tuple(_singularize(w) for w in precaution.split() if w)
 
     claims = _free_from_claims(ing.text, main_tokens, ruleset)
 
-    matches, _ = match_phrases(main_tokens, index, max_words)
+    matches, also = read_names(ing.text, tuple(main.split()), index, max_words, how)
     read = {i for m in matches for i in range(m.start, m.start + m.length)}
     matches = _foods(matches)
-    breaks = _breaks(ing.text) if not apart else set()
-    across = "" if apart else read_across(ing.text, matches)
+    breaks = set() if how == APART else _breaks(ing.text)
     opaque_hit = ""
     heading = _heading(ing.text, main_tokens, matches, ruleset)
     for match in matches:
@@ -1026,10 +1124,10 @@ def _scan_text(
 
     # Precautionary segment: matches here can only be `may_contain`.
     if precaution_tokens:
-        prec_matches, _ = match_phrases(precaution_tokens, index, max_words)
+        prec_matches, more = read_names(
+            ing.text, tuple(precaution.split()), index, max_words, how, len(main_tokens))
         prec_matches = _foods(prec_matches)
-        if not apart:
-            across = across or read_across(ing.text, prec_matches, len(main_tokens))
+        also = {**more, **also}
         for match in prec_matches:
             scan.recognised.append(match.phrase)
             for hit in match.value.hits:  # type: ignore[attr-defined]
@@ -1101,7 +1199,7 @@ def _scan_text(
                     downgraded.append(ev)
             scan.matched[allergen] = downgraded
 
-    return scan, across
+    return scan, also
 
 
 def _contributing(ruleset: AllergenRuleset, key: str) -> tuple[str, ...]:

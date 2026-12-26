@@ -6,12 +6,13 @@ import unicodedata
 import pytest
 
 from foodcore.allergens import (
+    APART,
     BREAK,
     IngredientRef,
     SensitivityProfile,
     screen,
     tokenize,
-    tokens_apart,
+    words_of,
 )
 from foodcore.dietary import screen_diets
 from foodcore.rules import allergen_ruleset, allergens_v1, dietary_ruleset
@@ -42,7 +43,7 @@ def test_two_foods_with_a_comma_are_not_reported_clear_as_one(text, hidden):
 @pytest.mark.parametrize("sep", [", ", ",", "; ", ": ", " / ", " & ", " + ", " - ", " \u2013 ",
                                  "\n", " | ", ". ", " (", "\uff0c", "\u3001", " \u2022 ",
                                  "\t", "\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\u2014",
-                                 "\u2015", "\n* ", " * ", " \u201e", " \u201a", " _ ", "\u00b4"])
+                                 "\u2015", "\n* ", " * ", " \u201e", " \u201a", " _ ", "\u00b4", "  ", "    ", "\u2013", "\u00a0 "])
 def test_any_punctuation_may_part_two_foods(sep):
     states = _states(f"rice{sep}milk")
     assert {states[k] for k in ("milk", "vegan", "dairy_free")} == {"unknown"}
@@ -50,7 +51,7 @@ def test_any_punctuation_may_part_two_foods(sep):
 
 #: Written out: a character joins two foods only if somebody put it here.
 JOINS = {" ", "\u00a0", "\u202f", "\u3000", "'", "\u2018", "\u2019", "\u02bc", "\uff07",
-         "-", "\u2010", "\u2011", "\u2013"}
+         "-", "\u2010", "\u2011"}
 
 
 def test_every_other_character_parts_two_foods():
@@ -61,9 +62,9 @@ def test_every_other_character_parts_two_foods():
         if unicodedata.category(char)[0] not in "ZCPS" or unicodedata.category(char) == "Cn":
             continue
         checked += 1
-        assert (tokens_apart(f"rice{char}milk") == ("rice", "milk")) is (char in JOINS), hex(ord(char))
+        assert (words_of(f"rice{char}milk", APART) == ("rice", "milk")) is (char in JOINS), hex(ord(char))
         if char not in JOINS:
-            assert tokens_apart(f"rice {char} milk") != ("rice", "milk"), hex(ord(char))
+            assert words_of(f"rice {char} milk", APART) != ("rice", "milk"), hex(ord(char))
     assert checked > 5000
 
 
@@ -73,11 +74,11 @@ def test_the_breaks_are_counted_on_the_same_words():
         if unicodedata.category(char) in ("Cn", "Co", "Cs", "Lo"):
             continue
         text = f"5{char} rice{char}a, {char}milk"
-        assert tuple(t for t in tokens_apart(text) if t != BREAK) == tokenize(text), hex(ord(char))
+        assert tuple(w for w in words_of(text, APART) if w != BREAK) == words_of(text), hex(ord(char))
 
 
 @pytest.mark.parametrize("text", [
-    "rice milk", "rice-milk", "rice  milk", "'butter' beans", "rice\u00a0milk",
+    "rice milk", "rice-milk", "'butter' beans", "rice\u00a0milk",
     "rice\u2011milk", "rice milk, unsweetened", "1 cup butter beans, drained",
     "butter beans (1 can)", "coconut oil, melted", "chickpea flour, sifted"])
 def test_one_food_with_a_note_is_still_fully_read(text):
@@ -196,7 +197,7 @@ def test_a_harmless_word_hides_no_allergen(text, allergen):
     "chicken + trimmings", "turkey/trimmings", "turkey, trimmings", "turkey plus trimmings",
     "salmon, trimmings", "salmon and trimmings", "cod and scraps", "dry mango", "dry mangoes",
     "dry mango slices", "mango, dry", "mango, dry, rice", "turkey trimmings", "dry sliced mango", "mango, dried", "lightly battered cod",
-    "lightly breaded chicken", "lightly floured onion", "tuna packed in broth", "dry mix",
+    "lightly breaded chicken", "lightly floured onion", "tuna chunks in broth", "chicken in chunks", "tuna packed in broth", "dry mix",
     "greasing spray", "packed lunch", "rough puff", "batter for frying"])
 def test_a_harmless_word_in_a_product_name_clears_nothing(text):
     """Mutation-checked: the word is part of what the food is."""
@@ -211,7 +212,7 @@ def test_a_note_after_a_plant_milk_does_not_make_it_dairy():
 
 @pytest.mark.parametrize("text", [
     "chicken, cut into chunks", "cod, cut into 2 inch chunks", "onion chunks", "pineapple chunks",
-    "chicken breast cut into large chunks", "salmon trimmings", "200g smoked salmon trimmings",
+    "chicken breast cut into large chunks", "chicken cut in chunks", "salmon trimmings", "200g smoked salmon trimmings",
     "turkey, trimmings removed", "dried mango", "mango, dried thyme", "apple, dry white wine",
     "dried thyme and mango", "dry pasta", "onion, plus cups of rice"])
 def test_the_same_words_as_a_note_are_still_read(text):
@@ -263,3 +264,103 @@ def test_dried_fruit_may_contain_sulfites(fruit):
     assert _states(f"dried {fruit}")["sulfites"] == "may_contain"
     assert _states(f"dry {fruit}")["sulfites"] == "unknown"
     assert _states(f"{fruit}, dried")["sulfites"] == "unknown"
+
+
+#: Every unit, container, cut and size a recipe counts in.
+COUNTED_IN = """
+    g kg mg oz lb gram kilo kilogram milligram ounce pound ml l liter litre millilitre
+    milliliter cup tbsp tbs tablespoon tsp teaspoon pint quart gallon gal floz stone cc
+    pinch dash drop splash drizzle knob smidgen glug dollop scoop handful clove slice piece
+    stick cube ball sheet head ear round bar square block slab wheel wedge strip stalk sprig
+    stem leaf bunch bulb loaf roll rasher link fillet breast thigh leg wing rack joint side
+    floret ring pat spear segment chunk can tin jar bottle box bag packet pack package pkg
+    carton container tub tube pouch sachet envelope case tray punnet pot bowl glass mug plate
+    portion serving helping batch dozen pair item unit whole small medium large mini baby
+    jumbo giant extra biscuit cookie cracker muffin cake patty log brick finger nugget bite
+"""
+RANK = {"contains": 3, "may_contain": 2, "unknown": 1, "no_known_ingredient_identified": 0,
+        "incompatible": 3, "uncertain": 2, "no_conflict_identified": 0}
+
+
+def _weakened(fronts):
+    """(line, what got weaker) for each word in front of each listed name, where a
+    listed name starts with the word. Nothing else can change what is matched."""
+    names = sorted({*allergen_ruleset().phrases, *dietary_ruleset().term_classes})
+    listed = {tokenize(n) for n in names}
+    alone, found = {}, {}
+    for front in fronts:
+        last = tokenize(front)[-1:]
+        spans = [entry[1:] for entry in listed if entry[:1] == last and len(entry) > 1]
+        for name in names:
+            if not any(tokenize(name)[:len(rest)] == rest for rest in spans):
+                continue
+            was = alone.setdefault(name, _states(name))
+            now = _states(f"{front} {name}")
+            less = sorted(k for k in was if RANK[now[k]] < RANK[was[k]])
+            if less:
+                found[f"{front} {name}"] = less
+    return found
+
+
+def test_an_amount_never_weakens_a_listed_name():
+    """Mutation-checked: "200 grams flour" was gram flour, and clear of wheat."""
+    units = [u for w in COUNTED_IN.split() for u in (w, f"{w}es" if w[-1] in "shx" else f"{w}s")]
+    assert not _weakened([f"200 {unit}" for unit in units])
+
+
+def test_a_harmless_word_never_weakens_a_listed_name():
+    """Mutation-checked: "dried banana" + "bread" lost the egg of banana bread."""
+    words = {*STOP_WORDS, *allergens_v1.PROCESS_WORDS}
+    assert set(_weakened(sorted(words))) == {
+        # Foods of their own.
+        "gram flour", "bone broth", "bone broth concentrate",
+        # Diets only: the diet entry for fried rice does not say that rice is a grain.
+        "fried rice", "fried rice cracker", "fried rice milk", "fried rice vinegar",
+    }
+
+
+@pytest.mark.parametrize("text", [
+    "200 grams flour", "200 gram flour", "100 grams flour, sifted", "1/2 gram flour",
+    "\u00bd gram flour", "200-250 gram flour", "200 \u2013 250 gram flour", "0.5 gram flour",
+    "two hundred gram flour", "a few gram flour", "a dozen gram flour", "200- gram flour",
+    "200-gram flour", "x 200 gram flour", "2 x 200 gram flour", "(200) gram flour",
+    "(200 gram) flour", "200  gram flour", "grams flour", "Grams Flour", "2 onions, 200 gram flour",
+    "1. 200 gram flour"])
+def test_after_an_amount_gram_is_the_unit(text):
+    states = _states(text)
+    assert states["wheat"] == "contains" and states["gluten_free"] == "incompatible"
+
+
+@pytest.mark.parametrize("text", [
+    "gram flour", "200 g gram flour", "200 grams gram flour", "200 gram gram flour",
+    "1 cup gram flour", "200 g sifted gram flour", "100% gram flour", "gram flour, 200 g",
+    "2 tbsp (30 g) gram flour", "sifted gram flour", "200 g glass noodles"])
+def test_gram_flour_is_still_chickpea_flour(text):
+    assert _states(text)["wheat"] == "no_known_ingredient_identified"
+
+
+@pytest.mark.parametrize("text", [
+    "a gram flour", "half gram flour", "x gram flour", "1. gram flour", "1) gram flour",
+    "200 large gram flour", "\u0662\u0660\u0660 gram flour"])
+def test_an_unclear_gram_is_unknown(text):
+    """Mutation-checked: neither chickpea nor wheat, and never clear."""
+    assert _states(text)["wheat"] == "unknown" == _states(text)["gluten_free"]
+
+
+def test_a_may_contain_line_reads_its_amounts_too():
+    assert _states("onion, may contain 200 gram flour")["wheat"] == "may_contain"
+    assert _states("onion 3, may contain a gram flour")["wheat"] == "unknown"
+
+
+@pytest.mark.parametrize("text, allergen, state", [
+    ("dried banana bread", "egg", "contains"), ("dried banana bread", "milk", "may_contain"),
+    ("dried banana bread", "sulfites", "may_contain"),
+    ("dry ginger nuts", "wheat", "contains"), ("dried apple butter", "milk", "unknown"),
+    ("dried apple butter", "sulfites", "may_contain"),
+    ("dried egg noodles", "wheat", "contains"), ("dried egg noodles", "egg", "contains"),
+    ("fried fish sticks", "wheat", "contains"), ("fried fish sticks", "fish", "contains"),
+    ("whole chicken fried steak", "wheat", "contains"), ("wild rice cracker", "soybeans", "may_contain"),
+    ("fried rice cracker", "egg", "may_contain")])
+def test_the_longer_name_after_a_harmless_word_is_kept(text, allergen, state):
+    """Mutation-checked, both ways: what the shorter name may hold is kept too."""
+    assert _states(text)[allergen] == state
