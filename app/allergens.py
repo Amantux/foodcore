@@ -58,6 +58,7 @@ false exclusion; it must never cost a false clearance.
 """
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -328,6 +329,12 @@ def tokens_apart(text: str) -> tuple[str, ...]:
     return tuple(_singularize(w) for w in _with_breaks(text).split())
 
 
+@functools.lru_cache(maxsize=8)
+def _folded(words: frozenset[str]) -> frozenset[str]:
+    """``words`` as written and as :func:`tokenize` leaves them ("plus" is "plu")."""
+    return words | {_singularize(w) for w in words}
+
+
 _INDEX_CACHE: dict[str, tuple[dict[tuple[str, ...], tuple[str, object]], int]] = {}
 
 
@@ -335,7 +342,10 @@ def _index_for(ruleset: AllergenRuleset):
     cached = _INDEX_CACHE.get(ruleset.version)
     if cached is None:
         index, longest = build_phrase_index(ruleset.phrases)
-        cached = _inherited(index, ruleset), longest
+        index = _inherited(index, ruleset)
+        for phrase in text_v1.STOP_PHRASES:
+            index.setdefault(tokenize(phrase), (phrase, _Entry((), note=True)))
+        cached = index, max(longest, 3)
         _INDEX_CACHE[ruleset.version] = cached
     return cached
 
@@ -344,6 +354,11 @@ def _index_for(ruleset: AllergenRuleset):
 class _Entry:
     hits: tuple[PhraseHit, ...]
     unscreened: str = ""   # why the allergens it does not name are unknown
+    note: bool = False     # names no food: "zest and juice"
+
+
+def _foods(matches: Sequence[PhraseMatch]) -> tuple[PhraseMatch, ...]:
+    return tuple(m for m in matches if not m.value.note)  # type: ignore[attr-defined]
 
 
 def _inherited(index, ruleset: AllergenRuleset):
@@ -413,7 +428,7 @@ def _names_a_form(tokens: Sequence[str], matches: Sequence[PhraseMatch],
         before = tokens[i - 1]
         if _NUMERIC_RE.match(before) or before in _AMOUNT_WORDS:
             continue
-        if before not in ruleset.stop_words or i == len(tokens) - 1:
+        if before not in _folded(ruleset.stop_words) or i == len(tokens) - 1:
             return token
     return ""
 
@@ -912,6 +927,7 @@ def _scan_text(
     claims = _free_from_claims(ing.text, main_tokens, ruleset)
 
     matches, leftover = match_phrases(main_tokens, index, max_words)
+    matches = _foods(matches)
     across = "" if apart else read_across(ing.text, matches)
     opaque_hit = ""
     heading = _heading(ing.text, main_tokens, matches, ruleset)
@@ -940,6 +956,7 @@ def _scan_text(
     # Precautionary segment: matches here can only be `may_contain`.
     if precaution_tokens:
         prec_matches, _ = match_phrases(precaution_tokens, index, max_words)
+        prec_matches = _foods(prec_matches)
         if not apart:
             across = across or read_across(ing.text, prec_matches, len(main_tokens))
         for match in prec_matches:
@@ -966,7 +983,7 @@ def _scan_text(
     # did not recognise at all.
     unrecognised = tuple(
         t for t in leftover
-        if t != BREAK and t not in ruleset.stop_words and not _NUMERIC_RE.match(t)
+        if t != BREAK and t not in _folded(ruleset.stop_words) and not _NUMERIC_RE.match(t)
     )
     form = "" if ing.components else (
         _names_a_form(main_tokens, matches, ruleset)

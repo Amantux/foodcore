@@ -15,6 +15,20 @@ What a host app will notice. Rule and dataset-schema history is in the README.
   coconut") and notes after a name ("rice milk, unsweetened") keep their answers.
   No verdict got weaker. **Screen stored recipes again** if a clear answer is kept.
 
+- **Ordinary notes no longer leave a line "not fully read".** "Plus" was on the
+  list of harmless words but looked up as "plu"; lengthways, scraps, this and
+  trimmings had the same fault. Added: at, temp, least, packed, firmly, loosely,
+  lightly, heaped, inch, chunks, removed, stems, dry, patted, frying, greasing,
+  dusting, squeezed, soaked, overnight, shaken, well, picked, finish, adjust and
+  rough; and, only as whole phrases, "zest and juice", "juice and zest", "leaves
+  only", "leaves picked" and "see note". These lines go from `unknown` to nothing
+  found; nothing that was `contains` or `may_contain` changed.
+- **Where such a word is part of the food, the line stays `unknown`**: overnight
+  oats, dry roasted nuts, chicken and fish chunks, a name ending in "chunk", and
+  anything "with trimmings". So do "for the sauce" and "for the topping".
+
+Rule versions: `allergens/2026.12.2`, `dietary/2026.12.2`, `text/2026.12.1`.
+
 ## 0.3.1 (2026-12-26)
 
 British and other everyday names. No weight changes for a food you already

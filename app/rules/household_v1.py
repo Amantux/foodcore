@@ -537,12 +537,16 @@ def free_from(food_text: str) -> tuple[frozenset[str], tuple[str, ...]]:
     return frozenset(claimed), tuple(w for i, w in enumerate(words) if i not in used)
 
 
+#: As :func:`tokenise` leaves them: "plus" is "plu".
+_STOP_TOKENS = STOP_WORDS | {token for word in STOP_WORDS for token in tokenise(word)}
+
+
 def plant_dairy(food_text: str) -> tuple[str, str] | None:
     """The last two words of "unsweetened pea milk", when they are a food and a
     dairy word. Not "peanut milk chocolate", which is milk chocolate, or "bean
     and cheese"."""
     words = list(tokenise(food_text))
-    while words and (words[-1] in STOP_WORDS or words[-1].isdigit()):
+    while words and (words[-1] in _STOP_TOKENS or words[-1].isdigit()):
         words.pop()
     if len(words) > 1 and words[-1] in _DAIRY_WORDS and words[-2] not in _DAIRY_WORDS:
         return words[-2], words[-1]

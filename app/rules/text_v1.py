@@ -19,7 +19,7 @@ properties — the same reason ``food_resolve`` keeps ``PREPARATION_WORDS`` and
 """
 from __future__ import annotations
 
-VERSION = "text/2026.10.1"
+VERSION = "text/2026.12.1"
 
 #: After "free" these make it something other than "contains no": "eggs, free
 #: range", "milk free from hormones", "nuts, free flowing". The word before it is
@@ -86,4 +86,17 @@ STOP_WORDS: frozenset[str] = frozenset({
     "garnish", "serve", "served", "topping", "filling", "if", "you", "your",
     "my", "it", "them", "this", "that", "very", "just", "only", "etc",
     "plain",
+    # notes after a name. Each was checked for names in which it says more:
+    # "overnight oats" and "dry roasted" are opaque terms, "chocolate chunk" is a
+    # form at the end of a name.
+    "at", "temp", "least", "packed", "firmly", "loosely", "lightly", "heaped",
+    "inch", "chunks", "removed", "stems", "dry", "patted", "frying", "greasing",
+    "dusting", "squeezed", "soaked", "overnight", "shaken", "well", "picked",
+    "finish", "adjust", "rough",
 })
+
+#: Notes whose words can be a food or carry one, so harmless only when written
+#: whole: "juice" alone may be any juice, and "note" may be anything.
+STOP_PHRASES: tuple[str, ...] = (
+    "zest and juice", "juice and zest", "leaves only", "leaves picked", "see note",
+)

@@ -576,6 +576,11 @@ OPAQUE_TERMS: tuple[str, ...] = (
     "hot cross buns", "malt loaf", "yorkshire pudding", "yorkshire puddings",
     "black pudding", "hummous", "humous", "worcester sauce", "tempura",
     "gnocchi", "seafood", "fried chicken",
+    # Products, and not the harmless words they are made of: dry roasted nuts are
+    # often dusted with flour, and chicken chunks are often breaded.
+    "overnight oats", "and trimmings", "with trimmings", "the trimmings",
+    "dry roasted", "chicken chunks", "chicken breast chunks",
+    "fish chunks",
 )
 
 # Words that say something was done to the food or put round it, without saying
@@ -596,7 +601,7 @@ FORM_OR_UNIT_WORDS: tuple[str, ...] = ("stick", "cup")
 # The same, but only at the end of a name and spelled just so: a "steak slice",
 # a "chicken cube", a "lemon drizzle", "rice thins", "potato skins". "Chicken
 # slices" are chicken, and "beef cubes" are beef.
-FORMS_AT_THE_END: tuple[str, ...] = ("slice", "cube", "drizzle", "thins", "skins")
+FORMS_AT_THE_END: tuple[str, ...] = ("slice", "cube", "chunk", "drizzle", "thins", "skins")
 
 # A heading in front of the food it groups: "Nuts, almonds". Its `may_contain` is
 # about unnamed ones, so it is dropped when one is named and none of

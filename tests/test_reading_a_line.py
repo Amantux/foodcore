@@ -6,6 +6,8 @@ import pytest
 from foodcore.allergens import IngredientRef, SensitivityProfile, screen
 from foodcore.dietary import screen_diets
 from foodcore.rules import allergen_ruleset, allergens_v1, dietary_ruleset
+from foodcore.rules.household_v1 import plant_dairy
+from foodcore.rules.text_v1 import STOP_WORDS
 
 ALL = SensitivityProfile(allergens=tuple(allergens_v1.ALLERGENS))
 CLEAR = {"no_known_ingredient_identified", "no_conflict_identified"}
@@ -22,7 +24,7 @@ def _states(*lines):
     ("chickpeas, flour", "wheat"), ("apple, butter", "milk"), ("coconut, oil", "tree_nuts"),
     ("2 eggs, plant-based", "egg"), ("2 eggs, plants", "egg"), ("almond, milk", "milk"),
     ("peanut, butter", "milk"), ("soy, milk", "milk"), ("beef, tomato", "wheat"),
-    ("may contain rice, milk", "milk"), ("onion, may contain butter, beans", "milk")])
+    ("jalape\u00f1o rice, milk", "milk"), ("may contain rice, milk", "milk"), ("onion, may contain butter, beans", "milk")])
 def test_two_foods_with_a_comma_are_not_reported_clear_as_one(text, hidden):
     """Mutation-checked: "rice, milk" was read as rice milk, and clear of milk."""
     assert _states(text)[hidden] not in CLEAR
@@ -55,6 +57,8 @@ def test_the_usda_order_keeps_its_answer():
 def test_the_line_says_why():
     line = screen(["rice, milk"], ALL).coverage[0]
     assert line.unscreened == ("'rice milk' may be one food or more than one",)
+    line = screen(["1 cup jalape\u00f1o rice milk, butter, beans"], ALL).coverage[0]
+    assert line.unscreened[0] == "'butter beans' may be one food or more than one"
 
 
 def test_a_declared_composition_does_not_hide_the_second_food():
@@ -90,3 +94,72 @@ def test_no_name_hides_what_its_parts_hold():
             assert not hidden, (parts, hidden)
             checked += 1
     assert checked > 400
+
+
+HARMLESS = ("at temp least packed firmly loosely lightly heaped inch chunks removed stems dry "
+            "patted frying greasing dusting squeezed soaked overnight shaken well picked finish "
+            "adjust rough plus lengthways scraps this trimmings").split()
+
+
+@pytest.mark.parametrize("word", HARMLESS)
+def test_a_harmless_word_leaves_the_line_fully_read(word):
+    """Mutation-checked: "plus" was reported as "plu"."""
+    assert screen([f"onion, {word}"], ALL).fully_screened
+    # It names no food, so it is no answer on its own.
+    assert _states(word)["milk"] == "unknown"
+
+
+def test_every_harmless_word_is_harmless_as_written():
+    for word in STOP_WORDS - set(allergens_v1.PROCESS_WORDS):
+        left = [r for r in screen([f"onion {word} onion"], ALL).coverage[0].unscreened
+                if r.startswith("unrecognised")]
+        assert not left, (word, left)
+
+
+@pytest.mark.parametrize("note", [
+    "at room temperature", "firmly packed", "cut into 1 inch chunks", "stems removed",
+    "patted dry", "plus extra for dusting", "plus extra for greasing", "for frying",
+    "freshly squeezed", "soaked overnight", "well shaken", "leaves picked", "to finish",
+    "adjust to taste", "zest and juice", "juice and zest", "leaves only", "see note"])
+def test_an_ordinary_note_is_read(note):
+    assert screen([f"chicken, {note}"], ALL).fully_screened
+    assert screen([f"onion, {note}"], ALL).fully_screened
+
+
+@pytest.mark.parametrize("text", [
+    "onion, for the sauce", "onion, for the topping", "onion, juice reserved", "juice",
+    "zest", "leaves", "onion, leaves", "note", "onion and juice", "onion, zest",
+    "clam juice", "zest, onion and juice", "zest and juice", "leaves only", "see note"])
+def test_a_note_that_may_name_a_food_is_not(text):
+    """Mutation-checked: juice, zest and leaves only count as whole phrases."""
+    assert _states(text)["milk"] == "unknown"
+
+
+@pytest.mark.parametrize("text, allergen", [
+    ("dry milk", "milk"), ("dry white wine", "sulfites"), ("dry breadcrumbs", "wheat"),
+    ("raisins, soaked in milk", "milk"), ("bread soaked in egg", "egg"),
+    ("butter, for greasing", "milk"), ("flour, plus extra for dusting", "wheat"),
+    ("dusting of flour", "wheat"), ("rough puff pastry", "wheat"), ("butter to finish", "milk"),
+    ("rice, plus milk", "milk"), ("tuna packed in soy sauce", "soybeans"),
+    ("picked crab", "crustacean_shellfish"), ("chocolate chunks", "milk"),
+    ("lightly salted butter", "milk"), ("salmon trimmings", "fish"),
+    ("overnight oats", "gluten"), ("milk, see note", "milk")])
+def test_a_harmless_word_hides_no_allergen(text, allergen):
+    assert _states(text)[allergen] in ("contains", "may_contain")
+
+
+@pytest.mark.parametrize("text", [
+    "overnight oats", "dry roasted peanuts", "dry-roasted almonds", "chocolate chunk",
+    "steak chunk", "chicken chunks", "chicken breast chunks", "fish chunks",
+    "turkey with trimmings", "turkey and trimmings", "turkey, the trimmings", "lightly battered cod",
+    "lightly breaded chicken", "lightly floured onion", "tuna packed in broth", "dry mix",
+    "greasing spray", "packed lunch", "rough puff", "batter for frying"])
+def test_a_harmless_word_in_a_product_name_clears_nothing(text):
+    """Mutation-checked: the word is part of what the food is."""
+    assert _states(text)["egg"] == "unknown"
+
+
+def test_a_note_after_a_plant_milk_does_not_make_it_dairy():
+    """Mutation-checked: "plus" was cut to "plu" here too."""
+    assert plant_dairy("oat milk plus") == ("oat", "milk")
+    assert plant_dairy("oat milk, shaken well") == ("oat", "milk")
