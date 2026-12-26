@@ -58,6 +58,55 @@ LEDGER = [
             "test_no_detail_contains_a_machine_artifact"
         ),
     ),
+    Regression(
+        pr="#56",
+        idea="lone-candidate floor",
+        invariant=(
+            "resolve_food is confident only on evidence that the words NAME "
+            "the food; being the only row to contain them is not evidence"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_lone_candidate_still_needs_evidence"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="reviewed traps",
+        invariant=(
+            "a phrase whose only confident match was read by hand and found to "
+            "be another food is never confident again"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_reviewed_trap_is_refused_with_choices"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="an assumed state says so",
+        invariant=(
+            "a plain name answered in its as-is state names the assumption in "
+            "provenance, at lowered confidence, and a stated one wins"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_plain_name_takes_the_as_is_state_and_says_so"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="convert and portion_grams agree",
+        invariant=(
+            "a measure published only prepared is refused with its choices by "
+            "every entry point and in both directions, never derived from "
+            "another measure"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_convert_and_portion_grams_agree_on_every_food"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

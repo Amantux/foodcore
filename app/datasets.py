@@ -58,7 +58,9 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -74,7 +76,16 @@ from .provenance import (
     bounded_ref,
 )
 from .registry import SourceRecord
-from .units import VOLUME_ML, measure_key, tokenise
+from .rules.household_v1 import (
+    AS_IS,
+    household_note,
+    household_source_id,
+    is_usual_meaning,
+    refused_name,
+    usual_state_note,
+)
+from .rules.household_v1 import CONFIDENCE as AS_IS_CONFIDENCE
+from .units import SCALE_VOLUMES, VOLUME_ML, measure_key, tokenise
 
 #: Set by a host app that configures through the environment. Checked only when
 #: no explicit path is given — never as a default location.
@@ -303,6 +314,16 @@ class FoodRow:
     source_id: str
 
 
+#: Qualifiers of a volume row that name the pack or the shape it was sold in.
+#: Read from all 141 the dataset has: "tsp or 1 packet" (prepared mustard),
+#: "cup BB's" (the round Butterfinger) and "pint as purchased, yields" (berries).
+_NOT_A_PREPARATION = frozenset({"packet", "bb's", "as purchased yields"})
+
+#: "portion, amount to make 1/2 cup": the dry mix for half a cup of dessert, so
+#: not the weight of a cup of anything. Never a choice for "which cup?".
+_NOT_THIS_MEASURE = "portion amount to make"
+
+
 @dataclass(frozen=True)
 class Portion:
     """One measured household portion. ``grams_per_unit`` is the useful bit."""
@@ -325,11 +346,30 @@ class Portion:
         """Divide by `amount`: upstream's '3 cloves = 9 g' is 3 g per clove."""
         return self.gram_weight / self.amount if self.amount else 0.0
 
+    @property
+    def preparation(self) -> str:
+        """``qualifier``, or "" when USDA's words describe no preparation:
+        "tsp or 1 packet" is a teaspoon."""
+        plain = self.measure in VOLUME_ML and self.qualifier in _NOT_A_PREPARATION
+        return "" if plain else self.qualifier
+
 
 #: States that must never be collapsed into one another. Spec FR-01's regression
 #: list names "1 cup rice" raw vs cooked explicitly: 185 g vs 158 g in the real
 #: data, a 17% error if they merge.
 STATES = ("raw", "cooked", "dry", "canned", "frozen", "dried", "toasted", "boiled")
+
+
+def only_as(description: str, measure: str, qualifiers: list[str]) -> str:
+    """The sentence of a ``qualifier_required`` refusal, for every engine."""
+    ask = ("confirm that is what you mean" if len(qualifiers) == 1
+           else "these differ materially, so say which")
+    return f'{description} publishes "{measure}" only as {", ".join(qualifiers)}; {ask}'
+
+
+def assumed_ref(portion: Portion) -> str:
+    """A row id that says which state was assumed, for ``Provenance.source_id``."""
+    return f"{portion.source_id}?assumed={portion.qualifier}"
 
 
 @dataclass(frozen=True)
@@ -391,7 +431,7 @@ class FoodRecord:
         if qualifier is None:
             same = [p for p in self.portions
                     if p.measure == measure and p.gram_weight > 0
-                    and not p.qualifier and p.size == size]
+                    and not p.preparation and p.size == size]
         else:
             same = [p for p in self.portions
                     if p.measure == measure and p.gram_weight > 0
@@ -409,22 +449,49 @@ class FoodRecord:
         """Rows for `measure` that carry a preparation qualifier — the ones
         `portion()` deliberately refuses to choose between."""
         return tuple(p for p in self.portions
-                     if p.measure == measure and p.qualifier and p.size is None)
+                     if p.measure == measure and p.preparation and p.size is None
+                     and p.qualifier != _NOT_THIS_MEASURE)
 
-    def volume_portion(self) -> Portion | None:
-        """Any unqualified volume portion, for deriving a density when the
-        asked-for volume unit has no portion row of its own (2 litres of milk
-        from the published quart)."""
+    @property
+    def as_is_state(self) -> str:
+        """The state the food is in before a kitchen step: cream "fluid",
+        powdered sugar "unsifted". "" for any food not in the reviewed
+        ``AS_IS`` table."""
+        entry = AS_IS.get(self.source_id) if self.provider == "usda" else None
+        return entry[0] if entry else ""
+
+    def as_is_portion(self, measure: str) -> Portion | None:
+        """The row for `measure` in that state, or None."""
+        state = self.as_is_state
+        return self.portion(measure, qualifier=state) if state else None
+
+    def volume_portion(self, near: str | None = None, *,
+                       state: str = "") -> Portion | None:
+        """The volume portion to derive a density from when the asked-for
+        volume unit has no portion row of its own (2 litres of milk from the
+        published quart): an unqualified one, or one published as ``state``.
+
+        ``near`` is that unit. A spoon and a cup of one food pack differently
+        (grated parmesan: 5 g a tablespoon, 100 g a cup, which is 25% denser),
+        so a unit takes the row closest to it in size. Units read off a scale
+        (``SCALE_VOLUMES``) keep the biggest row, as does passing no unit.
+        """
         vols = [p for p in self.portions
                 if p.measure in VOLUME_ML and p.size is None and p.gram_weight > 0
-                and not p.qualifier]
+                and p.amount > 0 and p.preparation == state
+                # A pint box of berries is heaped, so it is no measure of volume.
+                and p.qualifier != "as purchased yields"]
         if not vols:
             return None
-        # Biggest measured volume = smallest relative measurement error.
-        return sorted(
-            vols,
-            key=lambda p: (-VOLUME_ML[p.measure] * p.amount, p.source_id),
-        )[0]
+
+        def rank(p: Portion) -> tuple[float, float, str]:
+            ml = VOLUME_ML[p.measure] * p.amount
+            distance = (0.0 if near is None or near in SCALE_VOLUMES
+                        else abs(math.log(ml / VOLUME_ML[near])))
+            # Biggest measured volume = smallest relative measurement error.
+            return (distance, -ml, p.source_id)
+
+        return min(vols, key=rank)
 
 
 @dataclass(frozen=True)
@@ -434,6 +501,13 @@ class FoodMatch:
     query: str
     confident: bool
     candidates: tuple[tuple[FoodRecord, int], ...]
+    #: Why this food, when the choice is a cooking convention ("flour" means
+    #: wheat flour) and not the food's own name. Empty for an ordinary match.
+    #: The weight is still measured; only the identification is assumed.
+    #: Set with ``confident=False`` when a stored product of that name could be
+    #: something else ("rice" cooked, "oil" sunflower): the first candidate is
+    #: the usual meaning in a recipe.
+    convention: str = ""
 
     @property
     def food(self) -> FoodRecord | None:
@@ -452,7 +526,29 @@ class FoodMatch:
 #: rule: a stronger kind of match always beats a pile of weaker ones.
 _SCORE_HEAD_EXACT = 100     # query IS the head noun ("butter" -> "Butter, salted")
 _SCORE_HEAD_SUBSET = 70     # query inside the head ("butter" -> "Peanut butter, ...")
+_SCORE_SEGMENTS = 70        # query is whole segments ("sesame oil" -> "Oil, sesame, ...")
+_SCORE_HOUSEHOLD = 100      # a curated cooking word ("flour" -> white wheat flour)
 _SCORE_ANYWHERE = 50        # query somewhere in the full description
+
+#: Words that say a food has been turned into a different one. A row declaring
+#: one the query never mentioned is not what was asked for, however well the
+#: rest lines up: "napa cabbage" is not "Cabbage, napa, cooked", and "sliced
+#: apples" is not "Apples, canned, sweetened, sliced". "dried" is absent on
+#: purpose: USDA files a dried herb as "Spices, oregano, dried", and the bare
+#: word means that one.
+_TRANSFORMED = frozenset({"cooked", "pickled", "canned", "frozen"})
+
+#: First segments that are a filing category rather than a food, as tokens. Any
+#: OTHER first segment is the food itself, so a query that leaves it out is
+#: asking for something else: "cooked honey" is not "Ham, honey, smoked, cooked".
+_CATEGORIES = frozenset({
+    ("spice",), ("nut",), ("seed",), ("cheese",), ("sauce",), ("soup",),
+    ("beverage",), ("candy",), ("cereal",), ("leavening", "agent"), ("melon",),
+})
+
+#: USDA writes a name as segments: "Oil, sesame, salad or cooking", with
+#: synonyms in brackets or either side of "or" ("Lettuce, cos or romaine").
+_SEGMENT_RE = re.compile(r"[,()]|\bor\b")
 
 
 #: Every column ``_record`` needs. One constant so a new column cannot be added
@@ -467,6 +563,42 @@ _FOOD_ROW_SELECT = "SELECT key, name, provider, source_id FROM food"
 #: them; materialising every food that merely contains the query tokens would
 #: make a one-word query on a 300k-row export read the whole table.
 _MAX_CANDIDATES = 10
+
+
+def _unasked_state(query: set[str], description: str) -> bool:
+    """True when the row says it was transformed and the query did not."""
+    asked = query | {"cooked"} if "boiled" in query else query
+    return bool(_TRANSFORMED & set(tokenise(description)) - asked)
+
+
+#: Words that name whose meat it is, as `tokenise` leaves them.
+_ANIMALS = frozenset({
+    "chicken", "turkey", "duck", "goose", "beef", "veal", "pork", "lamb",
+    "mutton", "goat", "bison", "deer", "elk", "rabbit",
+})
+
+
+def _another_meat(query: set[str], row: tuple[str, ...]) -> bool:
+    """True when the query names an animal and the row adds one, or a coating,
+    that it did not: "pork sausage" is not "Sausage, turkey, pork, and beef"."""
+    if not query & _ANIMALS:
+        return False
+    return bool((_ANIMALS | {"breaded"}) & set(row) - query)
+
+
+def _names_whole_segments(query: set[str], description: str) -> bool:
+    """True when the query is made of WHOLE segments of a description.
+
+    What separates "Spices, paprika" for "paprika" from "Snacks, potato chips,
+    made from dried potatoes, sour-cream and onion-flavor" for "dried onions":
+    in the first the words are the row's own name parts, in the second they are
+    fragments of unrelated phrases.
+    """
+    segments = [tokenise(s) for s in _SEGMENT_RE.split(description.lower())]
+    if segments[0] not in _CATEGORIES and not set(segments[0]) <= query:
+        return False
+    query = query - {"or"}   # the split drops it from the description too
+    return set().union(*(s for s in segments if set(s) <= query)) == query
 
 
 def _token_index(text: str) -> str:
@@ -766,11 +898,16 @@ class Dataset:
         """Confidence-tiered name resolution. Refuses rather than guesses.
 
         The load-bearing rule is **unique full-token coverage**: candidates must
-        contain EVERY token of the query, and if exactly one food does, that is
-        the answer. It falls out of this that "rice" is ambiguous (raw rice and
-        cooked rice both contain "rice", and they weigh 185 g and 158 g per cup)
-        while "cooked rice" is not — which is precisely spec FR-01's rule that
-        raw and cooked must not merge, rather than a rule bolted on beside it.
+        contain EVERY token of the query, and one of them must be clearly better
+        evidence than the rest. A lone candidate still has to clear the same
+        floor: "dried onions" is contained only in a bag of crisps.
+
+        Two reviewed tables in ``rules.household_v1`` are applied first. A
+        listed cooking word ("flour", "heavy cream") names its row, and the
+        match says so in ``convention``. Where a product of that name could be
+        something else ("rice" cooked, "oil" sunflower), the row is only the
+        first candidate. A listed trap ("boiled chicken", which only chicken
+        feet match) is never confident.
 
         SQL does the prefiltering and Python does the deciding: the token index
         narrows the table to the foods containing every query token, then the
@@ -805,23 +942,64 @@ class Dataset:
             head = tokenise(row["name"].split(",")[0])
             if tuple(q) == tuple(head) or set(q) == set(head):
                 score = _SCORE_HEAD_EXACT
+            elif (_unasked_state(set(q), row["name"])
+                  or _another_meat(set(q), rec_tokens)):
+                score = _SCORE_ANYWHERE
             elif set(q) <= set(head):
                 score = _SCORE_HEAD_SUBSET
+            elif _names_whole_segments(set(q), row["name"]):
+                score = _SCORE_SEGMENTS
             else:
                 score = _SCORE_ANYWHERE
             scored.append((row, score))
 
+        refused = refused_name(query)
+        # A row called exactly that is not the trap that was reviewed.
+        if refused is not None and all(set(tokenise(row["name"])) != set(q)
+                                       for row, _ in scored):
+            offered = [r for r in map(self._usda_food, refused) if r]
+            return self._match(query, False, offered, _SCORE_ANYWHERE,
+                               [(row, min(s, _SCORE_ANYWHERE)) for row, s in scored])
+
         scored.sort(key=lambda rs: (-rs[1], len(tokenise(rs[0]["name"])), rs[0]["name"]))
-        if not scored:
-            return FoodMatch(query=query, confident=False, candidates=())
-        if len(scored) == 1:
-            confident = True
-        else:
-            top, second = scored[0][1], scored[1][1]
-            confident = top >= _SCORE_HEAD_SUBSET and (top - second) >= 30
-        candidates = tuple((self._record(row), score)
-                           for row, score in scored[:_MAX_CANDIDATES])
-        return FoodMatch(query=query, confident=confident, candidates=candidates)
+        # The floor holds for a lone candidate too: being the only row to
+        # contain the words is not evidence that the words name it.
+        top = scored[0][1] if scored else 0
+        second = scored[1][1] if len(scored) > 1 else 0
+        confident = top >= _SCORE_HEAD_SUBSET and (top - second) >= 30
+        source_id = household_source_id(query)
+        usual = is_usual_meaning(query)
+        if source_id and (usual or not confident
+                          or scored[0][0]["source_id"] != source_id):
+            # None when this dataset lacks the row: no default, not an error.
+            food = self._usda_food(source_id)
+            if food is not None:
+                return self._match(query, not usual, [food],
+                                   _SCORE_HOUSEHOLD, scored,
+                                   convention=household_note(query))
+        if confident and scored[0][0]["provider"] == "usda":
+            note = usual_state_note(query, scored[0][0]["name"])
+            if note:
+                return self._match(query, False, [], 0, scored, convention=note)
+        return self._match(query, confident, [], 0, scored)
+
+    def _usda_food(self, source_id: str) -> FoodRecord | None:
+        """The reviewed tables cite FDC ids; another provider may reuse one."""
+        rows = self._query(
+            f"{_FOOD_SELECT} WHERE source_id = ? AND provider = 'usda' LIMIT 1",
+            (source_id,))
+        return self._record(rows[0]) if rows else None
+
+    def _match(self, query: str, confident: bool, first: list[FoodRecord],
+               first_score: int, scored: list[tuple[sqlite3.Row, int]],
+               convention: str = "") -> FoodMatch:
+        """`first`, then the scored rows not already in it."""
+        seen = {food.key for food in first}
+        rest = [(row, s) for row, s in scored if row["key"] not in seen]
+        candidates = tuple((food, first_score) for food in first) + tuple(
+            (self._record(row), s) for row, s in rest[:_MAX_CANDIDATES - len(first)])
+        return FoodMatch(query=query, confident=confident, candidates=candidates,
+                         convention=convention)
 
     def _by_identifier(self, text: str) -> FoodRecord | None:
         """A food named by its dataset key or its provider's own id.
@@ -860,6 +1038,14 @@ class Dataset:
         record = self._record(rows[0], measure=wanted) if rows else None
         chosen = (record.portion(wanted, size, qualifier=qualifier)
                   if record is not None else None)
+        row_id, method, confidence = "", "", 0.0
+        if chosen is not None:
+            row_id, method, confidence = chosen.source_id, chosen.method, chosen.confidence
+        elif record is not None and qualifier is None and size is None:
+            chosen = record.as_is_portion(wanted)
+            if chosen is not None:
+                row_id, method = assumed_ref(chosen), "inferred"
+                confidence = min(chosen.confidence, AS_IS_CONFIDENCE)
         if chosen is None:
             return self._no_portion(record, food_key, measure, wanted)
         return Resolved(
@@ -867,8 +1053,8 @@ class Dataset:
             unit="g",
             provenance=self._provenance(
                 record.provider,
-                bounded_ref(f"{record.source_id}#{chosen.source_id}", "row", 2),
-                chosen.method, chosen.confidence, version,
+                bounded_ref(f"{record.source_id}#{row_id}", "row", 2),
+                method, confidence, version,
             ),
         )
 
@@ -879,10 +1065,7 @@ class Dataset:
             if quals:
                 return Unresolved(
                     reason="qualifier_required",
-                    detail=(
-                        f"{record.description} publishes {measure!r} only as "
-                        f"{', '.join(quals)} — these differ materially; say which"
-                    ),
+                    detail=only_as(record.description, measure, quals),
                     options=tuple(ReaskOption("qualifier", q, q) for q in quals),
                 )
             # Only rows a re-ask can actually resolve become size options:
