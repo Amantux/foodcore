@@ -63,6 +63,10 @@ answer = convert.convert_text("1 cup grain", "g", dataset=dataset,
 #                   dataset=dataset)   # 158.0 g
 ```
 
+**Scope and backlog:** [`docs/ROADMAP.md`](docs/ROADMAP.md) says what belongs
+here, what does not (the food diary is parked), and what is wanted next. Read it
+before proposing a feature.
+
 ## The one rule
 
 **Every engine returns `Resolved` or `Unresolved`. Never `None`, and never `0`
