@@ -16,7 +16,7 @@ matches that answered before now refuse, and some weights move.
   and so does the same question asked from grams. Pass `qualifier=` to answer.
 - **Weights come from the nearest measure.** A teaspoon is scaled from the
   tablespoon, not the cup: grated parmesan is 1.67 g, not 2.08 g. Most changes
-  are under 5%. Millilitres and litres are unchanged.
+  are under 5%. Millilitres, litres and fluid ounces are unchanged.
 - **`resolve_food` needs evidence even for a lone candidate.** "Dried onions" is
   no longer potato chips and "whole oats" no longer a breakfast cereal. Both come
   back as unconfident candidates. A few correct names go with them, such as

@@ -326,7 +326,8 @@ it. An ORM base class here would drag SQLAlchemy into every consumer.
 
 Releases are listed in `CHANGELOG.md`. A pushed `v*` tag is checked against the
 version in `pyproject.toml` (`.github/workflows/release-tag.yml`); the check runs
-after the push, so wait for it before pinning a new tag.
+after the push, so wait for it before pinning a new tag. A tag placed on a
+commit from before 0.3.0 is not checked: that commit has no such workflow.
 
 ### Contract tests
 
