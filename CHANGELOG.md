@@ -2,7 +2,7 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
-## 0.3.2 (unreleased)
+## 0.3.2 (2026-12-26)
 
 ### Allergens and diets
 
