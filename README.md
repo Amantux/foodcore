@@ -169,8 +169,11 @@ answer.
 
 Two ways to get from a name to a food, and they are not interchangeable:
 
-* **`search_foods(text)`** decides nothing. Substring match, shortest name
-  first — candidates for a human to pick from.
+* **`search_foods(text)`** decides nothing: candidates for a human to pick from.
+  The reviewed foods for a listed cooking word come first, then names containing
+  the text, shortest first. When there are none, or the word is British, names
+  containing all its words in any order follow. A comma means USDA's own wording,
+  matched only as written.
 * **`resolve_food(text)`** applies the confidence-tiered policy and **refuses
   rather than guesses**. Candidates must contain *every* token of the query;
   a match is confident only when it is a dataset key, a provider id, or its
@@ -179,7 +182,9 @@ Two ways to get from a name to a food, and they are not interchangeable:
   branded breakfast cereal, and comes back as a candidate, not an answer. Check
   `confident` before using `.food`; show `describe()` when you cannot.
 
-  Two reviewed tables in `foodcore.rules.household_v1` come first. A listed
+  Reviewed tables in `foodcore.rules.household_v1` come first. A British word is
+  read as USDA's (`"courgette"` as `"zucchini"`) and every other word is kept, so
+  `"soya milk"` finds soymilk or nothing, never cow's milk. A listed
   cooking word names its usual food: `"flour"` is white wheat flour. Unless the
   matcher had picked that row by itself, the match carries the reason in
   `convention`, and the alternatives stay in `candidates`. **The weight is
@@ -187,11 +192,13 @@ Two ways to get from a name to a food, and they are not interchangeable:
   difference matters, or treat a match that has one as unconfirmed.
   (`convert_text` stamps such answers `inferred`, confidence 0.6; `convert` only
   sees the food you pass it.) A listed trap, such as `"boiled chicken"`, which
-  only chicken feet match, is never confident.
+  only chicken feet match, is never confident. Neither is a word that names
+  several foods (`"biscuit"`, `"bacon"`): the likely ones are offered first.
 
   Some words have a usual meaning in a recipe but do not say what a stored
   product is: `"rice"`, `"oats"`, `"lentils"` and `"quinoa"` may be cooked,
-  `"oil"`, `"cream"` and `"yogurt"` may be another kind. They stay
+  `"oil"`, `"cream"` and `"yogurt"` may be another kind, and `"cornflour"` may be
+  cornstarch or the milled grain. They stay
   `confident=False` with the usual row as the first candidate and `convention`
   set, and `convert_text` uses that row, so `"1 cup rice"` still converts. Any
   other grain or pulse that matches a raw or dry row without saying so

@@ -2,6 +2,65 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
+## 0.3.1 (unreleased)
+
+British and other everyday names. No weight changes for a food you already
+store by key.
+
+### Names
+
+- **British words find USDA's foods** in `resolve_food`, `search_foods` and
+  `convert_text`: courgette, aubergine, prawns, soya, rocket, beetroot, broad
+  beans, butter beans, haricot beans, mangetout, sweetcorn, gherkins, linseed,
+  monkey nuts, rapeseed oil, wholemeal, tinned, and minced beef or beef mince
+  (any meat). Only that word is translated. The rest of the name must still
+  match, and a confident match says so in `convention`.
+- **Newly confident**: semi-skimmed milk (USDA's 2% row, the nearest to 1.7%),
+  skimmed and skim milk, self-raising flour, single cream, rocket, soya sauce,
+  rapeseed oil, potato crisps, black pudding, bicarb, fresh coriander, strong
+  white bread flour, and rice milk.
+- **Cornflour is no longer confident.** It is cornstarch in Britain and a milled
+  grain elsewhere, so both are offered, cornstarch first. "1 cup cornflour" still
+  converts with `convert_text`. **A host that converts only confident names, as
+  Edibl does, stops converting cornflour** until a person picks the food.
+- **Words that name several foods offer the likely ones first**, never as a
+  confident match: biscuit, chips, pudding, swede, coriander, mince, porridge,
+  chilli powder, gammon, bacon, bread, white and brown bread, chopped and canned
+  tomatoes, chicken breast, ground beef, salmon, apples, baked beans, chickpeas.
+- **"Beef bacon" is no longer "Bacon and beef sticks".** It offers beef breakfast
+  strips.
+- **Rolled and porridge oats, crisps, sultanas and treacle** have a usual meaning
+  only: offered, not confident, and `convert_text` uses it.
+- **A plant milk, cream, butter, cheese or yogurt is never offered a dairy food.**
+  "Rice milk" used to list rice puddings made with whole milk, and "soy milk" a
+  "non-soy" one.
+- **`search_foods` order changed.** The reviewed foods for a listed word come
+  first, then names containing the text. If there are none, or the word is
+  British, names with all its words in any order follow. Text with a comma is
+  matched as written, as before.
+- **A very long line finds nothing** instead of raising `DatasetError`.
+
+### Allergens and diets
+
+Every change is stricter; no verdict got weaker.
+
+- **Now `contains`**: wheat in egg noodles and custard creams; egg in lemon curd.
+  These were reported as nothing found.
+- **Now `may_contain`**: crustaceans in crab sticks, wheat in scampi. These were
+  reported as nothing found.
+- **Were `unknown`, now named**: wheat in scones, crumpets, teacakes, hot cross
+  buns and malt loaf; wheat, egg and milk in Yorkshire pudding; egg in salad
+  cream; milk in fromage frais; sesame in hummous and humous; fish, and possibly
+  crustaceans, in crabsticks; possibly wheat and gluten in black pudding. Their
+  other allergens stay `unknown`.
+- **No longer passed as vegan or vegetarian**: winkles, mollusk, cuttlefish ink,
+  nuoc mam, bottarga, garum, colatura, gentleman's relish.
+- **Flagged for keto and low-carb** like their American names: self-raising flour,
+  wholemeal flour, porridge oats, treacle.
+
+Rule versions: `household/2026.12.2`, `allergens/2026.12.1`, `dietary/2026.12.1`.
+`RULE_EPOCH` stays 2.
+
 ## 0.3.0 (2026-12-26)
 
 Everything since `v0.2.4`. Minor rather than patch: some conversions and name
