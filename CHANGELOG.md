@@ -2,6 +2,137 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
+## 0.3.1 (unreleased)
+
+British and other everyday names. No weight changes for a food you already
+store by key.
+
+### Names
+
+- **British words find USDA's foods** in `resolve_food`, `search_foods` and
+  `convert_text`: courgette, aubergine, prawns, soya, rocket, beetroot, broad
+  beans, butter beans, haricot beans, mangetout, sweetcorn, gherkins, linseed,
+  monkey nuts, rapeseed oil, wholemeal, tinned, and minced beef or beef mince
+  (any meat). Only that word is translated. The rest of the name must still
+  match, and a confident match says so in `convention`.
+- **Newly confident**: semi-skimmed milk (USDA's 2% row, the nearest to 1.7%),
+  skimmed and skim milk, self-raising flour, single cream, rocket, soya sauce,
+  rapeseed oil, potato crisps, black pudding, bicarb, fresh coriander, strong
+  white bread flour, and rice milk.
+- **Cornflour is no longer confident.** It is cornstarch in Britain and a milled
+  grain elsewhere, so both are offered, cornstarch first. "1 cup cornflour" still
+  converts with `convert_text`. **A host that converts only confident names, as
+  Edibl does, stops converting cornflour** until a person picks the food.
+- **Words that name several foods offer the likely ones first**, never as a
+  confident match: biscuit, chips, pudding, swede, coriander, mince, porridge,
+  chilli powder, gammon, bacon, bread, white and brown bread, chopped and canned
+  tomatoes, chicken breast, ground beef, salmon, apples, baked beans, chickpeas.
+- **"Beef bacon" is no longer "Bacon and beef sticks".** It offers beef breakfast
+  strips.
+- **A row containing a food you did not name is offered, not confident.** "Ham
+  roll" matched "Ham and cheese loaf or roll", "vermicelli" the soy noodle,
+  "cherry yogurt" a soy yogurt, "chocolate spread" the hazelnut one, and
+  "meatloaf" and "bacon bits" the meatless ones. "Pulled pork" (USDA's is in
+  barbecue sauce), "yellow rice" and "granola bar" stop being confident too.
+- **Rolled and porridge oats, crisps, sultanas and treacle** have a usual meaning
+  only: offered, not confident, and `convert_text` uses it.
+- **A plant milk, cream, butter, cheese or yogurt is never offered a dairy food**,
+  for any plant in the dataset. "Rice milk" used to list rice puddings made with
+  whole milk, and "pea milk" a soup made with milk.
+- **"X free", "free from X", "no X" and "without X" are read as claims.** A food
+  naming X is not offered unless its own name makes the claim. "Milk free chocolate" used to find "fat free" milk, and "meat free ham" a
+  96% fat free ham. Often nothing is left to offer.
+- **"Meatballs" is not confident**: USDA's only plain row is a frozen one.
+- **`search_foods` order changed.** The reviewed foods for a listed word come
+  first, then names containing the text. If there are none, or the word is
+  British, names with all its words in any order follow. Text with a comma is
+  matched as written, as before.
+- **Text over 500 characters finds nothing**, at once, in `search_foods` and
+  `resolve_food`. More than about 1,000 words used to raise `DatasetError`. So
+  does text with a broken character, which used to raise `UnicodeEncodeError`.
+
+### Allergens and diets
+
+Every change is stricter: no verdict got weaker over the 50,035 phrases compared.
+
+**FoodCore does not check mustard, celery or lupin.** They must be declared in the
+UK and EU, and no answer here says anything about them, "nothing found" included.
+
+Seven rules, because "nothing found" was said about words that had been skipped:
+
+- **A longer entry never says less than a shorter one inside it.** "Fresh pasta"
+  was listed for its egg and so lost the wheat of "pasta". The exceptions, such as
+  "butter beans" and "soy sauce", are listed.
+- **Words for coating, filling or assembling are no longer skipped**: fried,
+  battered, breaded, crispy, stuffed, filled, glazed, marinated, pickled, nuggets,
+  fingers, bites, balls, bar, roll, pie, bake, dip, style, flavoured, and stick or
+  cup when it is the food and not the measure. Allergens the name does not give
+  are `unknown`.
+- **Meat or fish named with another food is a dish**, so the same applies to
+  "lemon chicken" and "beef and broccoli". Plain ingredients keep their answers.
+  Of 633 ingredient names, five are newly `unknown`: fish stock and hoisin,
+  oyster, teriyaki and Worcestershire sauce.
+
+- **The same for slice, cube, drizzle, thins and skins at the end of a name**:
+  "steak slice" and "vanilla slice" are pastries. "2 slices ham", "chicken slices"
+  and "1 slice lemon" keep their answers; "lemon slice" is `unknown`.
+- **A line that names no food is `unknown`**: "100 g", "2 cups", "½".
+- **Text the screen cannot read is `unknown`**: broken characters, any letters
+  that are not Latin, and a food emoji ("rice 🍚"). "牛奶" and "молоко" (milk) were
+  reported as nothing found. ™, ® and plain decoration are still ignored.
+- **Only a claim about an allergen lowers `contains` to `may_contain`.** "Eggs,
+  free range" and "milk free from hormones" were read as egg-free and milk-free.
+  Nor does a claim lower the food it names: "lactose free milk" and "egg free
+  eggs" are `contains`.
+
+And the entries:
+
+- **Now `contains`**: wheat in egg noodles and custard creams; egg in lemon, lime
+  and orange curd.
+- **Now `may_contain`**: crustaceans in crab sticks, wheat in scampi.
+- **Common foods whose allergen is not in the name** were reported as nothing
+  found for it.
+  - Now `contains`: milk in half and half, hollandaise, brioche, nutella,
+    frangipane, pesto, peanut butter cups and Caesar dressing; egg in brioche, macaroons, amaretti, nougat,
+    frangipane, crème anglaise, crème pâtissière, banana, pumpkin and
+    zucchini bread and Caesar dressing; wheat in béchamel, mornay sauce, crème pâtissière, baklava, burger
+    buns, fresh pasta, rye bread, chicken fried steak, mini cheddars, fish sticks,
+    ginger nuts, shoyu and ponzu; soy in nutella; crustaceans and molluscs in XO
+    sauce.
+  - Now `may_contain`: milk in roux, naan, pastry, pie crust, biscuits, garlic
+    bread, garlic baguette and ciabatta, corn, banana, pumpkin and zucchini bread, praline, gianduja, baklava, lasagne,
+    frittata, digestive biscuits, chicken fried steak, lobster bisque and
+    gentleman's relish; egg in custard, ice cream, marzipan, lasagne, corn bread,
+    fried rice, tagliatelle, chicken fried steak, crab sticks and surimi; wheat in
+    fried chicken, fish, seafood, onions and mozzarella, mozzarella and cheese
+    sticks, cauliflower cheese, surimi, crab sticks, satay, oyster sauce, falafel,
+    miso, cream of mushroom, tomato, chicken and celery, oats, oat milk and flour, lobster bisque, furikake and fried rice; gluten
+    in pickled onions, plant milk and Worcestershire sauce; soy in chocolate,
+    satay, oyster sauce, XO sauce, surimi, crab sticks, rice crackers, plant milk,
+    furikake and fried rice; fish in furikake, ponzu and XO sauce; tree nuts in
+    butter chicken and plant milk; peanuts in unnamed, chopped and mixed nuts, nut
+    oil, nut milk and nut butter (not in "Nuts, almonds", where the nut is named); sesame in hoisin sauce; sulfites in wine vinegar,
+    pickled onions, bottled lemon juice, dried mango and molasses.
+- **Fish, shellfish and nuts by their market names** now `contains` that one
+  allergen, were `unknown`, and stay `unknown` for the others: 89 names of fish
+  (pilchards, sprats, coley, whiting, turbot, skate, swordfish, bass and so on),
+  crabmeat, crawdads, cuttlefish, conch, periwinkles, limpets, cobnuts, pine
+  kernels, brazilnuts. They also count as fish or shellfish for diets.
+- **Seafood** may be fish, crustaceans or molluscs. **Tempura and gnocchi**
+  contain wheat; the rest of the recipe stays `unknown`.
+- **Were `unknown`, now named**: wheat in scones, crumpets, teacakes, hot cross
+  buns and malt loaf; wheat, egg and milk in Yorkshire pudding; egg in salad
+  cream; milk in fromage frais; sesame in hummous and humous; fish, and possibly
+  crustaceans, in crabsticks; possibly wheat and gluten in black pudding. Their
+  other allergens stay `unknown`.
+- **No longer passed as vegan or vegetarian**: winkles, mollusk, cuttlefish ink,
+  nuoc mam, bottarga, garum, colatura, gentleman's relish.
+- **Flagged for keto and low-carb** like their American names: self-raising flour,
+  wholemeal flour, porridge oats, treacle.
+
+Rule versions: `household/2026.12.2`, `allergens/2026.12.1`, `dietary/2026.12.1`.
+`RULE_EPOCH` stays 2.
+
 ## 0.3.0 (2026-12-26)
 
 Everything since `v0.2.4`. Minor rather than patch: some conversions and name

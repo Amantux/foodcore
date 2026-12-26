@@ -66,6 +66,7 @@ from typing import Iterable, Mapping, Sequence
 
 from .provenance import Provenance, bounded_ref
 from .rules import AllergenRuleset, allergen_ruleset
+from .rules import text_v1
 from .rules.rulesets import CUSTOM_PREFIX, PhraseHit
 
 __all__ = [
@@ -288,9 +289,121 @@ _INDEX_CACHE: dict[str, tuple[dict[tuple[str, ...], tuple[str, object]], int]] =
 def _index_for(ruleset: AllergenRuleset):
     cached = _INDEX_CACHE.get(ruleset.version)
     if cached is None:
-        cached = build_phrase_index(ruleset.phrases)
+        index, longest = build_phrase_index(ruleset.phrases)
+        cached = _inherited(index, ruleset), longest
         _INDEX_CACHE[ruleset.version] = cached
     return cached
+
+
+@dataclass(frozen=True)
+class _Entry:
+    hits: tuple[PhraseHit, ...]
+    unscreened: str = ""   # why the allergens it does not name are unknown
+
+
+def _inherited(index, ruleset: AllergenRuleset):
+    """Every entry, saying no less than any shorter entry inside it.
+
+    Longest match wins, so without this a longer entry HIDES the shorter ones:
+    "fresh pasta" was listed for its egg and lost the wheat of "pasta". A
+    complete entry keeps what it says, and hides its own words from an entry
+    that contains it ("peanut butter cup" does not get milk from "butter").
+    """
+    complete = {tokenize(p) for p in ruleset.complete}
+    opaque = {tokenize(p) for p in ruleset.opaque}
+    process = {tokenize(p) for p in ruleset.process}
+
+    def reason(key, phrase, hits):
+        if key in process:
+            return f"{phrase!r} can add ingredients the name does not say"
+        if key in opaque:
+            return (f"only some of what {phrase!r} can contain is listed" if hits else
+                    f"{phrase!r} is a composite whose ingredients are not declared")
+        return ""
+
+    out = {}
+    for key, (phrase, own) in index.items():
+        hits = list(own)
+        why = reason(key, phrase, own)
+        if key not in complete:
+            spans = [(i, i + n) for n in range(len(key) - 1, 0, -1)
+                     for i in range(len(key) - n + 1) if key[i:i + n] in index]
+            whole = [s for s in spans if key[s[0]:s[1]] in complete]
+            for start, end in spans:
+                if any(a <= start and end <= b and (a, b) != (start, end) for a, b in whole):
+                    continue
+                inner = key[start:end]
+                inner_phrase, inner_hits = index[inner]
+                hits += [h for h in inner_hits
+                         if not any(h.allergen == o.allergen
+                                    and o.state in ("contains", h.state) for o in hits)]
+                why = why or reason(inner, inner_phrase, inner_hits)
+        out[key] = (phrase, _Entry(tuple(hits), why))
+    return out
+
+
+#: Before "cup" or "stick" these make it a measure: "half a cup".
+_AMOUNT_WORDS = frozenset({"a", "an", "half", "quarter", "third", "per", "one", "each", "x"})
+
+
+_FLESH = frozenset({"fish", "crustacean_shellfish", "molluscs"})
+
+
+def _names_a_dish(matches: Sequence[PhraseMatch], ruleset: AllergenRuleset) -> bool:
+    """Meat or fish beside another food: "lemon chicken", "beef and broccoli"."""
+    flesh = [m.phrase in ruleset.meat
+             or any(h.allergen in _FLESH for h in m.value.hits)  # type: ignore[attr-defined]
+             for m in matches]
+    return any(flesh) and any(not f and m.phrase not in ruleset.dish_neutral
+                              for f, m in zip(flesh, matches))
+
+
+def _names_a_form(tokens: Sequence[str], matches: Sequence[PhraseMatch],
+                  ruleset: AllergenRuleset) -> str:
+    """The "cup" or "stick" that is the food and not a measure of it, or ""."""
+    in_entry = {i for m in matches for i in range(m.start, m.start + m.length)}
+    for i, token in enumerate(tokens):
+        if token not in ruleset.form_or_unit or i == 0 or i in in_entry:
+            continue
+        before = tokens[i - 1]
+        if _NUMERIC_RE.match(before) or before in _AMOUNT_WORDS:
+            continue
+        if before not in ruleset.stop_words or i == len(tokens) - 1:
+            return token
+    return ""
+
+
+#: After these a word is not the end of the name: "potatoes, skins on".
+_GOES_ON = frozenset({"on", "off", "in", "for", "to", "of", "per", "as", "from", "with"})
+
+
+def _ends_in_a_form(words: Sequence[str], matches: Sequence[PhraseMatch],
+                    ruleset: AllergenRuleset) -> str:
+    """The "slice" of "steak slice", or "". ``words`` keep their plurals."""
+    in_entry = {i for m in matches for i in range(m.start, m.start + m.length)}
+    end = len(words)
+    while end and words[end - 1] not in ruleset.forms_at_the_end and (
+            _NUMERIC_RE.match(words[end - 1])
+            or words[end - 1] in ruleset.stop_words - _GOES_ON):
+        end -= 1
+    if end < 2 or words[end - 1] not in ruleset.forms_at_the_end or end - 1 in in_entry:
+        return ""
+    before = words[end - 2]
+    return "" if _NUMERIC_RE.match(before) or before in _AMOUNT_WORDS else words[end - 1]
+
+
+def _heading(text: str, tokens: Sequence[str], matches: Sequence[PhraseMatch],
+             ruleset: AllergenRuleset) -> PhraseMatch | None:
+    """The "Nuts" of "Nuts, almonds", when a food it groups is named."""
+    first = matches[0] if matches else None
+    if (first is None or first.start or first.phrase not in ruleset.headings
+            or tokenize(text.split(",")[0]) != tuple(tokens[:first.length])
+            or ruleset.unnamed & set(tokens)):
+        return None
+    group = {h.allergen for h in first.value.hits if h.state == "contains"}  # type: ignore[attr-defined]
+    named = any(h.allergen in group and h.state == "contains"
+                for m in matches[1:] for h in m.value.hits)  # type: ignore[attr-defined]
+    return first if named else None
 
 
 # --- allergen key resolution -------------------------------------------------
@@ -652,27 +765,65 @@ def _split_precaution(text: str, markers: Sequence[str]) -> tuple[str, str]:
     return normalized[:cut].strip(), normalized[cut:].strip()
 
 
+@dataclass(frozen=True)
+class _Claim:
+    note: str
+    word: str = ""             # what it says it is free of, as a token
+    at: tuple[int, ...] = ()   # where the text says so
+
+    def covers(self, match: PhraseMatch, hit: PhraseHit) -> bool:
+        """Whether the claim is about this match. Not when the match is the food
+        itself: "egg free eggs" are eggs, and lactose free milk is milk."""
+        if not self.word or (match.length == 1 and match.start in self.at):
+            return True
+        if self.word == "lactose" or (self.word == "allergen" and hit.kind == "canonical"):
+            return False
+        return self.word not in tokenize(match.phrase)
+
+
+#: Where one part of a name ends: "eggs, free range" is not "egg-free".
+_PART_RE = re.compile(r"[,;:()\[\]|/\n]|\s[-\u2010-\u2015]+\s")
+
+
 def _free_from_claims(
-    tokens: Sequence[str], ruleset: AllergenRuleset
-) -> dict[str, str]:
-    """Allergen keys the ingredient's own text claims to be free of.
+    text: str, tokens: Sequence[str], ruleset: AllergenRuleset
+) -> dict[str, list[_Claim]]:
+    """The claims the ingredient's own text makes, by allergen key.
 
     A claim NEVER clears an allergen; it downgrades an inferred ``contains`` to
     ``may_contain``, because we have read a claim, not verified a label.
     """
-    claims: dict[str, str] = {}
+    claims: dict[str, list[_Claim]] = {}
+    parts = [tokenize(part) for part in _PART_RE.split(text)]
+    together = {pair for part in parts for pair in zip(part, part[1:])}
     folded = {k: tokenize(k) for k in ruleset.free_from}
+    said: dict[str, list[int]] = {}
     for i, token in enumerate(tokens[:-1]):
-        if tokens[i + 1] != "free":
-            continue
-        for claim, key_tokens in folded.items():
-            if key_tokens and key_tokens[-1] == token:
-                for allergen in ruleset.free_from[claim]:
-                    claims.setdefault(allergen, f"declared {claim}-free")
+        if (tokens[i + 1] == "free" and (token, "free") in together
+                and tokens[i + 2:i + 3] not in {(w,) for w in text_v1.NOT_FREE_OF}):
+            said.setdefault(token, []).append(i)
+    for claim, key_tokens in folded.items():
+        if key_tokens and key_tokens[-1] in said:
+            word = key_tokens[-1]
+            for allergen in ruleset.free_from[claim]:
+                claims.setdefault(allergen, []).append(
+                    _Claim(f"declared {claim}-free", word, tuple(said[word])))
     if "vegan" in tokens:
         for allergen in ruleset.vegan_claim_allergens:
-            claims.setdefault(allergen, "declared vegan")
+            claims.setdefault(allergen, []).append(_Claim("declared vegan"))
     return claims
+
+
+def _unread(text: str) -> str:
+    """Why part of the text could not be read, or "". The screen reads Latin
+    letters; any other, and half a character, is a word it did not see."""
+    folded = unicodedata.normalize("NFKD", text)
+    if any(c == "\ufffd" or unicodedata.category(c) == "Cs"
+           or (unicodedata.category(c)[0] == "L" and not c.isascii()) for c in folded):
+        return "unrecognised: characters that cannot be read"
+    if any(lo <= ord(c) <= hi for c in text for lo, hi in text_v1.FOOD_EMOJI):
+        return "unrecognised: a picture of a food"
+    return ""
 
 
 def _scan_ingredient(
@@ -695,27 +846,31 @@ def _scan_ingredient(
     main_tokens = tuple(_singularize(w) for w in main.split() if w)
     precaution_tokens = tuple(_singularize(w) for w in precaution.split() if w)
 
-    claims = _free_from_claims(main_tokens, ruleset)
+    claims = _free_from_claims(ing.text, main_tokens, ruleset)
 
     matches, leftover = match_phrases(main_tokens, index, max_words)
     opaque_hit = ""
+    heading = _heading(ing.text, main_tokens, matches, ruleset)
     for match in matches:
         scan.recognised.append(match.phrase)
-        if match.phrase in ruleset.opaque and not ing.components:
-            opaque_hit = opaque_hit or match.phrase
-        for hit in match.value:  # type: ignore[attr-defined]
+        if not ing.components:
+            opaque_hit = opaque_hit or match.value.unscreened  # type: ignore[attr-defined]
+        for hit in match.value.hits:  # type: ignore[attr-defined]
             assert isinstance(hit, PhraseHit)
+            if match is heading and hit.state == "may_contain":
+                continue
             state = (
                 AllergenState.CONTAINS if hit.state == "contains"
                 else AllergenState.MAY_CONTAIN
             )
             note = hit.note
             kind = hit.kind
-            claim = claims.get(hit.allergen)
+            claim = next((c for c in claims.get(hit.allergen, ())
+                          if c.covers(match, hit)), None)
             if claim and state is AllergenState.CONTAINS:
                 state = AllergenState.MAY_CONTAIN
                 kind = "declared_free_from"
-                note = f"{claim}; claim not verified" + (f" — {note}" if note else "")
+                note = f"{claim.note}; claim not verified" + (f" — {note}" if note else "")
             record(hit.allergen, match.phrase, kind, state, note)
 
     # Precautionary segment: matches here can only be `may_contain`.
@@ -723,7 +878,7 @@ def _scan_ingredient(
         prec_matches, _ = match_phrases(precaution_tokens, index, max_words)
         for match in prec_matches:
             scan.recognised.append(match.phrase)
-            for hit in match.value:  # type: ignore[attr-defined]
+            for hit in match.value.hits:  # type: ignore[attr-defined]
                 record(
                     hit.allergen, match.phrase, "precautionary_statement",
                     AllergenState.MAY_CONTAIN,
@@ -747,14 +902,25 @@ def _scan_ingredient(
         t for t in leftover
         if t not in ruleset.stop_words and not _NUMERIC_RE.match(t)
     )
+    form = "" if ing.components else (
+        _names_a_form(main_tokens, matches, ruleset)
+        or _ends_in_a_form(tuple(w for w in main.split() if w), matches, ruleset))
+    if form and not opaque_hit:
+        opaque_hit = f"{form!r} can add ingredients the name does not say"
+    if not opaque_hit and not ing.components and _names_a_dish(matches, ruleset):
+        opaque_hit = "a dish named by some of what is in it"
     if opaque_hit:
-        scan.unscreened.append(
-            f"{opaque_hit!r} is a composite whose ingredients are not declared"
-        )
+        scan.unscreened.append(opaque_hit)
     if unrecognised and not ing.components:
         scan.unscreened.append(
             "unrecognised: " + ", ".join(sorted(set(unrecognised)))
         )
+
+    unread = _unread(ing.text) if not ing.components else ""
+    if unread:
+        scan.unscreened.append(unread)
+    elif ing.text.strip() and not scan.recognised and not unrecognised and not ing.components:
+        scan.unscreened.append("unrecognised: no food is named")
 
     # An optional ingredient can be left out, so positive evidence becomes
     # precautionary — but never a clearance, so `unknown` stays `unknown`.
@@ -834,8 +1000,8 @@ def screen(
                     evidence.append(_evidence(
                         ruleset, ingredient=scan.label, matched_term="",
                         allergen=key,
-                        kind=("opaque_composite" if "composite" in reason
-                              else "unrecognised_text"),
+                        kind=("unrecognised_text" if reason.startswith("unrecognised")
+                              else "opaque_composite"),
                         state=AllergenState.UNKNOWN, note=reason,
                     ))
         if evidence:

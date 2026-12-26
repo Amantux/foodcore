@@ -84,6 +84,40 @@ def test_cooking_words_name_a_food_and_say_it_was_assumed():
         assert match.convention or word == "powdered sugar", word
 
 
+def test_british_names_reach_the_same_foods():
+    for word, source_id in {
+        "semi-skimmed milk": "171267", "skimmed milk": "171269",
+        "self-raising flour": "168895", "single cream": "170857",
+        "rocket": "169387", "soya sauce": "174277",
+    }.items():
+        match = _dataset().resolve_food(word)
+        assert match.confident and match.food.source_id == source_id, word
+        assert match.convention, word
+    for word, source_id in {
+        "courgette": "169291", "aubergine": "169228", "prawns": "175179",
+        "minced beef": "174036", "beetroot": "169145", "tinned tomatoes": "170051",
+        "bacon": "168277", "bread": "174924", "chicken breast": "171077",
+        "swede": "168454", "coriander": "169997", "biscuits": "174950",
+        "cornflour": "169698",
+    }.items():
+        match = _dataset().resolve_food(word)
+        assert not match.confident, word
+        assert match.candidates[0][0].source_id == source_id, word
+        assert _dataset().search_foods(word, limit=5), word
+
+
+def test_a_word_that_changes_the_food_is_never_dropped():
+    ds = _dataset()
+    for text, needed in {"soya milk": "soymilk", "oat milk": "oat milk",
+                         "gluten free flour": "gluten"}.items():
+        match = ds.resolve_food(text)
+        assert not match.confident, text
+        names = [f.description for f, _ in match.candidates]
+        names += [row.name for row in ds.search_foods(text)]
+        assert all(needed in name.lower() for name in names), (text, names)
+    assert not ds.resolve_food("beef bacon").confident
+
+
 def test_a_name_with_only_a_usual_meaning_is_offered_not_chosen():
     for word, source_id in {"rice": "168877", "oats": "173904",
                             "lentils": "172420", "quinoa": "168874",

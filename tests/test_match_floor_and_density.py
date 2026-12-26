@@ -226,7 +226,7 @@ def test_the_reviewed_traps_are_exactly_these():
         "dried milk", "dried mushrooms", "dried walnuts", "dry grated cheese",
         "frozen apricots", "frozen peaches", "frozen sliced peaches",
         "ground pork sausage", "ground sausage", "instant green tea",
-        "mustard seed", "powdered milk", "raw ground pork sausage",
+        "meatballs", "mustard seed", "powdered milk", "raw ground pork sausage",
         "raw ground sausage", "salted cabbage", "sliced frozen strawberries",
         "sliced salami", "smoked cooked ham", "smoked italian sausage",
         "sweetened cherries", "sweetened mango", "venison", "whipped topping",
@@ -339,11 +339,13 @@ def test_every_dry_staple_is_published_cooked_too(shipped_dataset):
         assert "cooked" in heads[head] and heads[head] & {"raw", "dry", "uncooked"}, head
 
 
-def test_the_words_with_only_a_usual_meaning_are_the_reviewed_eight(shipped_dataset):
-    """All 95 entries were read for this. The others stay confident."""
+def test_the_words_with_only_a_usual_meaning_are_the_reviewed_ones(shipped_dataset):
+    """Every entry was read for this. The others stay confident."""
     flagged = {w for w in HOUSEHOLD_FOODS if is_usual_meaning(w)}
     assert flagged == {"rice", "oats", "lentils", "quinoa",
-                       "oil", "cream", "yogurt", "yoghurt"}
+                       "oil", "cream", "yogurt", "yoghurt",
+                       "rolled oats", "porridge oats", "cornflour", "crisps",
+                       "treacle", "black treacle", "sultanas"}
     for word in HOUSEHOLD_FOODS.keys() - flagged:
         assert shipped_dataset.resolve_food(word).confident, word
 

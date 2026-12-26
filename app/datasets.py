@@ -57,6 +57,7 @@ inside one file — the ``source`` table is keyed ``(provider, dataset_version)`
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import math
 import os
@@ -78,11 +79,17 @@ from .provenance import (
 from .registry import SourceRecord
 from .rules.household_v1 import (
     AS_IS,
+    free_from,
     household_note,
     household_source_id,
+    is_other_milk,
     is_usual_meaning,
+    name_choices,
+    plant_dairy,
     refused_name,
+    usda_wording,
     usual_state_note,
+    wording_note,
 )
 from .rules.household_v1 import CONFIDENCE as AS_IS_CONFIDENCE
 from .units import SCALE_VOLUMES, VOLUME_ML, measure_key, tokenise
@@ -564,6 +571,17 @@ _FOOD_ROW_SELECT = "SELECT key, name, provider, source_id FROM food"
 #: make a one-word query on a 300k-row export read the whole table.
 _MAX_CANDIDATES = 10
 
+#: Longer text is not the name of a food (USDA's longest is 134) and finds nothing,
+#: before any work is done on it.
+_MAX_FOOD_TEXT = 500
+
+
+def _readable(text: str) -> bool:
+    """False for text too long to be a name, or with a broken character in it:
+    half of one, which SQLite cannot be asked about, or the mark left by one."""
+    return len(text) <= _MAX_FOOD_TEXT and not any(
+        "\ud800" <= c <= "\udfff" or c == "\ufffd" for c in text)
+
 
 def _unasked_state(query: set[str], description: str) -> bool:
     """True when the row says it was transformed and the query did not."""
@@ -584,6 +602,75 @@ def _another_meat(query: set[str], row: tuple[str, ...]) -> bool:
     if not query & _ANIMALS:
         return False
     return bool((_ANIMALS | {"breaded"}) & set(row) - query)
+
+
+#: How USDA marks a plant as sold, not made into something.
+_WHOLE = frozenset({"raw", "uncooked", "mature"})
+
+
+def _is_not_the_plant_one(pair: tuple[str, str], name: str) -> bool:
+    """For "pea milk", a row with other milk in it: neither made of peas ("pea
+    milk") nor itself a milk ("Milk, chocolate", "Fruit butters, apple")."""
+    words, head = tokenise(name), tokenise(name.split(",")[0])
+    return (pair not in zip(words, words[1:]) and "".join(pair) not in words
+            and pair[1] not in (*head[:1], *head[-1:]))
+
+
+def _has_what_it_is_free_of(free: frozenset[str], others: tuple[str, ...], name: str) -> bool:
+    """A row naming what the text says it is free of, outside a claim of its own.
+
+    Every row looked at has every word of the text, so it does name the thing:
+    in a claim ("Bread, gluten-free"), or as what is in it. A row may do both
+    ("flakes without milk, whole milk added"), and then so must the text.
+    """
+    claims, rest = free_from(name)
+    return any(what in rest and not (what in claims and what in others) for what in free)
+
+
+#: Words that make the named food without its meat.
+_MEATLESS = frozenset({"vegetarian", "vegan", "meatless", "veggie"})
+_JOINS = frozenset({"and", "with", "in"})
+#: Foods that change what somebody can eat, so a row may not add one silently.
+_ADDED_FOODS = frozenset({"soy", "soya", "hazelnut", "almond", "peanut"})
+#: Names that already say soy.
+_SOY_NAMES = frozenset({"silk", "tamari"})
+
+
+def _another_food(query: set[str], description: str) -> bool:
+    """True when the row's first segment joins two foods and the query leaves
+    one out: "ham roll" is not "Ham and cheese loaf or roll". Beside an "and" only
+    the two words it joins are asked for; before a "with" or "in", all of them.
+    Also true of a meatless version nobody asked for ("meatloaf" is not
+    "Vegetarian meatloaf"), and of soy or a nut anywhere in the row ("cherry
+    yogurt" is not the soy one)."""
+    # In brackets is a note about the first food, not a second one.
+    plain = re.sub(r"\([^)]*\)", " ", description)
+    words = set(tokenise(plain))
+    if (_MEATLESS & words) - query:
+        return True
+    if (_ADDED_FOODS & words) - query and not _SOY_NAMES & query:
+        return True
+    head = tokenise(plain.split(",")[0])
+    joined = {word for i, joint in enumerate(head) if joint in _JOINS
+              for word in head[max(0, i - 1) if joint == "and" else 0:i + 2]}
+    return bool(joined - _JOINS - query)
+
+
+def _name_score(q: tuple[str, ...], description: str) -> int:
+    """How well a name that contains every token of `q` is named by them."""
+    query = set(q)
+    head = set(tokenise(description.split(",")[0]))
+    if _another_food(query, description):
+        return _SCORE_ANYWHERE
+    if query == head:
+        return _SCORE_HEAD_EXACT
+    if _unasked_state(query, description) or _another_meat(query, tokenise(description)):
+        return _SCORE_ANYWHERE
+    if query <= head:
+        return _SCORE_HEAD_SUBSET
+    if _names_whole_segments(query, description):
+        return _SCORE_SEGMENTS
+    return _SCORE_ANYWHERE
 
 
 def _names_whole_segments(query: set[str], description: str) -> bool:
@@ -800,21 +887,52 @@ class Dataset:
         return FoodRow(**dict(rows[0])) if rows else None
 
     def search_foods(self, text: str, limit: int = 10) -> list[FoodRow]:
-        """Substring match on name, shortest-name first.
+        """Foods to offer for a word: decides nothing, and says nothing about
+        which is meant.
+
+        In order: the reviewed foods for a listed cooking word; names containing
+        the text, in your words and then in USDA's, shortest first; and, for a
+        British word or when nothing else is found, names containing every word
+        of it in any order. Text with a comma is taken as USDA's own wording and
+        only matched as written.
 
         Deliberately dumb: *ranking* a user's words onto a food is policy, and
         it lives in ``resolve_food`` where it can refuse. This returns
         candidates for a human to pick from; it does not decide.
         """
         needle = (text or "").strip().lower()
-        if not needle:
+        if not needle or not _readable(needle):
             return []
+        limit = max(1, int(limit))
+        if "," in needle:
+            return self._names_containing(needle, limit, None)
+        source_id = household_source_id(needle)
+        reviewed = self._usda_foods(
+            ((source_id,) if source_id else ()) + name_choices(needle)
+            + (refused_name(needle) or ()))
+        found = {f.key: FoodRow(f.key, f.description, f.provider, f.source_id)
+                 for f in reviewed}
+        names = dict.fromkeys((needle, usda_wording(needle)))
+        for name in names:
+            for row in self._names_containing(name, limit, self._ruled_out(name)):
+                found.setdefault(row.key, row)
+        if not found or len(names) > 1:
+            for name in names:
+                for row in sorted(self._rows_with_every_word(name),
+                                  key=lambda r: (len(r["name"]), r["name"])):
+                    found.setdefault(row["key"], FoodRow(
+                        row["key"], row["name"], row["provider"], row["source_id"]))
+        return list(found.values())[:limit]
+
+    def _names_containing(self, needle: str, limit: int,
+                          ruled_out: Callable[[str], bool] | None) -> list[FoodRow]:
         rows = self._query(
             _FOOD_ROW_SELECT + " WHERE lower(name) LIKE ? ESCAPE '\\' "
             "ORDER BY length(name), name LIMIT ?",
-            (f"%{_like_escape(needle)}%", max(1, int(limit))),
+            (f"%{_like_escape(needle)}%", -1 if ruled_out else limit),
         )
-        return [FoodRow(**dict(row)) for row in rows]
+        kept = (row for row in rows if not (ruled_out and ruled_out(row["name"])))
+        return [FoodRow(**dict(row)) for row in itertools.islice(kept, limit)]
 
     # -- full records ----------------------------------------------------
 
@@ -902,12 +1020,14 @@ class Dataset:
         evidence than the rest. A lone candidate still has to clear the same
         floor: "dried onions" is contained only in a bag of crisps.
 
-        Two reviewed tables in ``rules.household_v1`` are applied first. A
+        Reviewed tables in ``rules.household_v1`` are applied first. A British
+        word is read as USDA's, and every other word must still match. A
         listed cooking word ("flour", "heavy cream") names its row, and the
         match says so in ``convention``. Where a product of that name could be
         something else ("rice" cooked, "oil" sunflower), the row is only the
         first candidate. A listed trap ("boiled chicken", which only chicken
-        feet match) is never confident.
+        feet match) is never confident, nor is a word for several foods
+        ("biscuit"), whose likely ones are offered first.
 
         SQL does the prefiltering and Python does the deciding: the token index
         narrows the table to the foods containing every query token, then the
@@ -918,7 +1038,7 @@ class Dataset:
         index) — see the `tokens` column comment for the measured cost and when
         that stops being acceptable.
         """
-        q = tokenise(query)
+        q = tokenise(query) if _readable(query or "") else ()
         if not q:
             return FoodMatch(query=query, confident=False, candidates=())
 
@@ -926,62 +1046,103 @@ class Dataset:
         if direct is not None:
             return FoodMatch(query=query, confident=True, candidates=((direct, 100),))
 
-        tokens = sorted(set(q))
-        where = " AND ".join("tokens LIKE ? ESCAPE '\\'" for _ in tokens)
-        rows = self._query(
-            f"{_FOOD_SELECT} WHERE {where}",
-            [f"% {_like_escape(t)} %" for t in tokens],
-        )
-
         # Score on the rows; materialise records only for what we return.
-        scored: list[tuple[sqlite3.Row, int]] = []
-        for row in rows:
-            rec_tokens = tokenise(row["name"])
-            if not set(q) <= set(rec_tokens):
-                continue   # partial coverage is not evidence, it is a coincidence
-            head = tokenise(row["name"].split(",")[0])
-            if tuple(q) == tuple(head) or set(q) == set(head):
-                score = _SCORE_HEAD_EXACT
-            elif (_unasked_state(set(q), row["name"])
-                  or _another_meat(set(q), rec_tokens)):
-                score = _SCORE_ANYWHERE
-            elif set(q) <= set(head):
-                score = _SCORE_HEAD_SUBSET
-            elif _names_whole_segments(set(q), row["name"]):
-                score = _SCORE_SEGMENTS
-            else:
-                score = _SCORE_ANYWHERE
-            scored.append((row, score))
+        best: dict[str, tuple[sqlite3.Row, int]] = {}
+        said = wording_note(query)
+        names = [query, usda_wording(query)] if said else [query]
+        for name in names:
+            for row in self._rows_with_every_word(name):
+                score = _name_score(tokenise(name), row["name"])
+                if row["key"] not in best or score > best[row["key"]][1]:
+                    best[row["key"]] = (row, score)
+        scored = sorted(best.values(), key=lambda rs: (
+            -rs[1], len(tokenise(rs[0]["name"])), rs[0]["name"]))
 
-        refused = refused_name(query)
-        # A row called exactly that is not the trap that was reviewed.
-        if refused is not None and all(set(tokenise(row["name"])) != set(q)
-                                       for row, _ in scored):
-            offered = [r for r in map(self._usda_food, refused) if r]
-            return self._match(query, False, offered, _SCORE_ANYWHERE,
-                               [(row, min(s, _SCORE_ANYWHERE)) for row, s in scored])
-
-        scored.sort(key=lambda rs: (-rs[1], len(tokenise(rs[0]["name"])), rs[0]["name"]))
         # The floor holds for a lone candidate too: being the only row to
         # contain the words is not evidence that the words name it.
         top = scored[0][1] if scored else 0
         second = scored[1][1] if len(scored) > 1 else 0
         confident = top >= _SCORE_HEAD_SUBSET and (top - second) >= 30
+
         source_id = household_source_id(query)
+        refused = refused_name(query)
+        choices = self._usda_foods(name_choices(query))
+        if confident and scored[0][0]["key"] in {food.key for food in choices}:
+            choices = []   # a small dataset that has just the one
+        # A row called exactly that is not the trap that was reviewed.
+        if (refused is not None or choices) and source_id is None and all(
+                set(tokenise(row["name"])) != set(tokenise(name))
+                for row, _ in scored for name in names):
+            offered = choices or self._usda_foods(refused or ())
+            return self._match(query, False, offered, _SCORE_ANYWHERE,
+                               [(row, min(s, _SCORE_ANYWHERE)) for row, s in scored])
+
         usual = is_usual_meaning(query)
         if source_id and (usual or not confident
                           or scored[0][0]["source_id"] != source_id):
             # None when this dataset lacks the row: no default, not an error.
             food = self._usda_food(source_id)
             if food is not None:
-                return self._match(query, not usual, [food],
+                return self._match(query, not usual, [food, *choices],
                                    _SCORE_HOUSEHOLD, scored,
                                    convention=household_note(query))
         if confident and scored[0][0]["provider"] == "usda":
-            note = usual_state_note(query, scored[0][0]["name"])
+            note = usual_state_note(names[-1], scored[0][0]["name"])
             if note:
                 return self._match(query, False, [], 0, scored, convention=note)
-        return self._match(query, confident, [], 0, scored)
+        return self._match(query, confident, [], 0, scored,
+                           convention=said if confident else "")
+
+    def _rows_with_every_word(self, text: str) -> list[sqlite3.Row]:
+        """The foods whose name has every token of `text`, except a dairy food
+        for a plant one: "almond milk" is not milk chocolate with almonds."""
+        tokens = sorted(set(tokenise(text)))
+        if not tokens:
+            return []
+        # The stored index is a prefilter; the name decides.
+        rows = self._query(
+            f"{_FOOD_SELECT} WHERE " + " AND ".join("tokens LIKE ? ESCAPE '\\'" for _ in tokens),
+            [f"% {_like_escape(t)} %" for t in tokens],
+        )
+        ruled_out = self._ruled_out(text)
+        return [row for row in rows if set(tokens) <= set(tokenise(row["name"]))
+                and not (ruled_out and ruled_out(row["name"]))]
+
+    def _ruled_out(self, text: str) -> Callable[[str], bool] | None:
+        """Whether a food's name contradicts what the text says it is: dairy for
+        "pea milk", or a food with X in it for "X free". None when nothing can."""
+        free, others = free_from(text)
+        pair = plant_dairy(text)
+        if pair and not self._is_plant(pair[0]):
+            pair = None
+        if not free and not pair and not is_other_milk(text, ""):
+            return None
+
+        def ruled_out(name: str) -> bool:
+            if is_other_milk(text, name) or (pair and _is_not_the_plant_one(pair, name)):
+                return True
+            return bool(free) and _has_what_it_is_free_of(free, others, name)
+        return ruled_out
+
+    def _is_plant(self, word: str) -> bool:
+        """True for a plant this dataset lists as a food of its own."""
+        from .dietary import screen_diets
+        verdict = screen_diets([word], ("vegan",)).verdicts[0].state.value
+        if verdict not in ("no_conflict_identified", "unknown"):
+            return False
+        for row in self._query(f"{_FOOD_SELECT} WHERE tokens LIKE ? ESCAPE '\\'",
+                               (f"% {_like_escape(word)} %",)):
+            segments = [tokenise(s) for s in row["name"].split(",")]
+            if segments[0] in (("nut",), ("seed",)) and (word,) in segments[1:2]:
+                return True
+            if segments[0] == (word,) and (
+                    ("mature", "seed") in segments
+                    or (verdict != "unknown" and _WHOLE & set(tokenise(row["name"])))):
+                return True
+        return False
+
+    def _usda_foods(self, source_ids: Iterable[str]) -> list[FoodRecord]:
+        return [food for food in map(self._usda_food, source_ids) if food]
 
     def _usda_food(self, source_id: str) -> FoodRecord | None:
         """The reviewed tables cite FDC ids; another provider may reuse one."""
