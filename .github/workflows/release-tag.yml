@@ -1,0 +1,26 @@
+# Both host apps install foodcore by tag, and `__version__` comes from
+# pyproject.toml. v0.2.1 was tagged on a tree that still said 0.2.0, so a host
+# asking for one version was told it had another, and nothing noticed.
+#
+# This runs after the tag exists: red means delete the tag and tag the right
+# commit, before any host pins it.
+name: Release tag
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tag-matches-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - name: The tag equals the version in pyproject.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 wheelcheck/check_tag.py "$TAG" pyproject.toml

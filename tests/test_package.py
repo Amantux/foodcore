@@ -4,8 +4,11 @@ These are structural tests. They are cheap, and each one fails loudly the first
 time somebody reaches for a host app's convenience.
 """
 import ast
+import importlib
 import os
 import re
+import subprocess
+import sys
 import pathlib
 
 import pytest
@@ -279,6 +282,7 @@ ENGINE_MODULES = {
     "nutrition.py",
     "provenance.py",
     "registry.py",
+    "test_contract.py",
     "units.py",
     "data/__init__.py",
     "rules/__init__.py",
@@ -313,3 +317,30 @@ def test_the_engine_is_exactly_these_modules():
         f"module(s) listed in ENGINE_MODULES no longer exist: {gone}. "
         "Remove them from the list in the same change."
     )
+
+
+def test_a_release_tag_must_name_the_declared_version(tmp_path):
+    """v0.2.1 was tagged on a tree that said 0.2.0. Mutation-checked: making
+    `check_tag.main` always return 0 turns this red."""
+    script = PKG_DIR.parent / "wheelcheck" / "check_tag.py"
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nversion = "0.2.0"\n')
+    codes = {tag: subprocess.run([sys.executable, str(script), tag, str(pyproject)],
+                                 capture_output=True).returncode
+             for tag in ("v0.2.0", "v0.2.1", "0.2.0")}
+    assert codes == {"v0.2.0": 0, "v0.2.1": 1, "0.2.0": 1}
+
+
+def test_the_contract_calls_every_name_the_readme_calls_public():
+    """A name a host may use must be one a host's CI would notice losing."""
+    readme = (PKG_DIR.parent / "README.md").read_text(encoding="utf-8")
+    tree = ast.parse((PKG_DIR / "test_contract.py").read_text(encoding="utf-8"))
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    used |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    table = readme.split("| Module | Public names |")[1].split("\n\n")[0]
+    rows = [row.split("|")[1:3] for row in table.splitlines() if "`foodcore." in row]
+    assert len(rows) == 5
+    for module, names in rows:
+        loaded = importlib.import_module(module.strip().strip("`"))
+        for name in re.findall(r"`(\w+)`", names):
+            assert hasattr(loaded, name) and name in used, (module, name)

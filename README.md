@@ -12,7 +12,7 @@ in-process.
 import foodcore
 
 dataset = foodcore.load_dataset("/config/mymeal/foodcore.sqlite")
-outcome = dataset.portion_grams("usda:168893", "cup",
+outcome = dataset.portion_grams("usda:168894", "cup",
                                 version=foodcore.rule_version("convert"))
 
 if outcome.resolved:
@@ -51,16 +51,16 @@ from foodcore import convert
 
 got = convert.convert_text("1 cup grain", "g", dataset=dataset)
 # Unresolved(reason="ambiguous_food", options=(
-#     ReaskOption("food", "Rice, …, enriched, cooked", "usda:168878"),
-#     ReaskOption("food", "Rice, …, raw, enriched",    "usda:168877")))
+#     ReaskOption("food", "Rye grain",     "usda:168884"),
+#     ReaskOption("food", "Sorghum grain", "usda:169716"), …))
 
 answer = convert.convert_text("1 cup grain", "g", dataset=dataset,
                               food_key=got.options[0].value)  # the value IS the key
-# Resolved(158.0, "g", provenance=…) — the same answer the engine gives at
+# Resolved(169.0, "g", provenance=…) — the same answer the engine gives at
 # the record level:
 #   convert.convert(1, "cup", "g",
 #                   food=dataset.food_record(got.options[0].value),
-#                   dataset=dataset)   # 158.0 g
+#                   dataset=dataset)   # 169.0 g
 ```
 
 **Scope and backlog:** [`docs/ROADMAP.md`](docs/ROADMAP.md) says what belongs
@@ -85,7 +85,7 @@ from foodcore import Provenance, Resolved, Unresolved
 
 Resolved(value=125.0, unit="g", provenance=Provenance(
     source="usda",          # usda | off | foodon | internal
-    source_id="168893",     # FDC id, GTIN, rule id — empty for internal defaults
+    source_id="168894",     # FDC id, GTIN, rule id — empty for internal defaults
     retrieved="2025-04-01", # ISO date of the dataset snapshot
     method="measured",      # measured | declared | calculated | inferred | estimated
     version="convert/2",    # which rule produced this
@@ -117,7 +117,8 @@ app cannot work out its obligations from an aggregate number.
 ## Installing
 
 ```bash
-pip install ./foodcore          # from this checkout
+pip install "foodcore @ git+https://github.com/Amantux/foodcore.git@v0.3.0"
+pip install .                   # from this checkout
 ```
 
 Zero runtime dependencies, and that is a hard rule rather than a current
@@ -139,15 +140,32 @@ Everything else is private and may change without notice.
 | `Provenance`, `Resolved`, `Unresolved`, `ReaskOption`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate. An `Unresolved` may carry `options`: the published choices as a tuple of `ReaskOption(kind, label, value)`, each `value` the exact argument to pass back to re-ask (`kind` is `"qualifier"`, `"size"`, or `"food"`) |
 | `VocabularyError`, `SOURCES`, `METHODS`, `LICENSES` | the closed vocabularies and the error raised on a violation |
 | `load_dataset(path=None, *, allow_minimal=True)` | open the reference dataset (see below) |
-| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)` → `FoodRecord`; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
+| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)`, `food_by_source_id(id)` → `FoodRecord` or None; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
 | `FoodRow` | `key`, `name`, `provider`, `source_id` — a **candidate**, without measurements. What `search_foods` returns |
 | `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None, *, qualifier=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
 | `Portion` | one measured portion: `measure`, `size`, `qualifier`, `amount`, `gram_weight`, `grams_per_unit`, `method`, `confidence`, `source_id`, `raw_text` |
 | `FoodMatch` | `query`, `confident`, `convention`, `candidates` → `((FoodRecord, score), …)`, `food` (None unless confident), `describe(limit)` |
 | `SourceRecord` | one dataset snapshot as **plain frozen data**: provider, dataset version, retrieved date, licence, record count, notes. `to_dict()` / `from_dict()`, and `provenance(...)` to mint a `Provenance` that cannot disagree with the snapshot it came from |
 | `build_dataset(out_path, *, sources, foods, portions, nutrients)` | write a dataset file (used by the CLI, tests, and any host with a source foodcore has no adapter for). Returns row counts **counted from the finished file**, so rows that collapsed on a primary key are reported as one — compare them against what you passed in. Raises `DatasetError` for a bad destination, `ValueError` for a bad row |
+| `check_dataset(path=None)`, `Finding` | validate a dataset file: one `Finding(rule_id, detail)` per problem, empty when clean. The `check` command prints the same list |
 | `rule_version(kind)`, `RULE_EPOCH`, `__version__`, `DATASET_SCHEMA_VERSION` | versioning (see below) |
 | `foodcore.convert`, `.nutrition`, `.allergens`, `.dietary` | the engines, imported lazily so `import foodcore` works without them |
+
+From the engines and rules, these names are public. Edibl or myMeal calls each of
+them, and `foodcore.test_contract` calls each one too:
+
+| Module | Public names |
+|---|---|
+| `foodcore.convert` | `convert`, `convert_text`, `PackageSize` |
+| `foodcore.rules.household_v1` | `household_source_id` |
+| `foodcore.nutrition` | `compute_recipe`, `RecipeInput`, `RecipeLine`, `RecipeNutrition`, `Composition`, `NutrientAmount`, `NUTRIENTS`, `ALGORITHM_VERSION`, `BASIS_COOKED`, `BASIS_UNSPECIFIED`, `weakest_method` |
+| `foodcore.allergens` | `screen`, `screen_text`, `allergen_ruleset`, `SensitivityProfile`, `IngredientRef`, `AvoidancePolicy`, `AllergenState`, `AllergenVerdict`, `Evidence` |
+| `foodcore.dietary` | `screen_diets`, `DietPolicy`, `DietEvidence` |
+
+An answer that assumed a state (heavy cream "fluid", powdered sugar "unsifted")
+has `?assumed=<state>` in `provenance.source_id`, and only those do. That marker
+is public: it is how a host accepts these without accepting every `inferred`
+answer.
 
 Two ways to get from a name to a food, and they are not interchangeable:
 
@@ -227,7 +245,10 @@ avoid. One file gives random access without loading the dataset, lives in the
 host's own data dir, is backed up with everything else — and `sqlite3` is in the
 standard library, so it costs no dependency.
 
-**The bulk dataset is never committed.** Build it on the host:
+**The package ships one real dataset**, gzipped: USDA SR Legacy, April 2018, at
+`foodcore/data/usda-sr-legacy-2018-04.sqlite.gz` (see `app/data/DATASET.md`).
+It is never loaded implicitly: expand it into a directory your app owns and pass
+that path. To use a newer export instead, build it on the host:
 
 ```bash
 python3 -m foodcore.cli build-usda \
@@ -321,7 +342,25 @@ it. An ORM base class here would drag SQLAlchemy into every consumer.
   patch release must not invalidate stored provenance. Bump it only when an
   algorithm's *output* changes, and note the change here.
 - `foodcore.DATASET_SCHEMA_VERSION` — the dataset file layout. A `Dataset`
-  refuses to open a file from a *future* schema rather than mis-reading it.
+  refuses to open a file from any *other* schema rather than mis-reading it.
+
+Releases are listed in `CHANGELOG.md`. A pushed `v*` tag is checked against the
+version in `pyproject.toml` (`.github/workflows/release-tag.yml`); the check runs
+after the push, so wait for it before pinning a new tag. A tag placed on a
+commit from before 0.3.0 is not checked: that commit has no such workflow.
+
+### Contract tests
+
+`foodcore/test_contract.py` ships in the package. A host runs it against the
+version it has installed, without a foodcore checkout:
+
+```bash
+python -m pytest --pyargs foodcore.test_contract
+```
+
+It covers what a host would break on: stored food ids still name the same food,
+common units convert, under-specified measures refuse with usable choices, and
+nothing found is never reported as clearance.
 
 ### Rule history
 
@@ -336,6 +375,7 @@ Dataset schema history:
 |---|---|
 | 1 | Initial layout. Portions keyed `(food_key, measure)`. |
 | 2 | Portions carry `size`, `qualifier`, `amount`, `seq_num`, `raw_text` and are keyed on all of them, so two preparations of one measure no longer collide; foods carry a token index for `resolve_food`. Rebuild with `build-usda`; a schema-1 file is refused rather than mis-read. |
+| 3 | Nutrient ids became the ones `nutrition.NUTRIENTS` declares (`energy` → `calories`, `fat_total` → `fat`, …). The layout is unchanged, but a schema-2 file is refused: its nutrients would all read as missing. |
 
 ### Upgrading an integration from before the consolidation
 

@@ -383,6 +383,34 @@ class SensitivityProfile:
 
 # --- outputs -----------------------------------------------------------------
 
+#: An ingredient line is the user's own text, and an explanation may be shown,
+#: logged or read aloud: quote this much of it, on one line.
+_MAX_QUOTE = 80
+#: How many pieces of evidence an explanation spells out before counting.
+_MAX_REASONS = 3
+
+
+def quoted(text: str) -> str:
+    """``text`` on one line, without control characters, and not too long."""
+    plain = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return plain if len(plain) <= _MAX_QUOTE else plain[:_MAX_QUOTE - 1] + "…"
+
+
+def explained(label: str, state, evidence, limit: int = _MAX_REASONS) -> str:
+    """"Peanuts: contains. The ingredient "satay" contains peanut." The full
+    list, with notes, rule ids and versions, is ``evidence``."""
+    head = f"{label}: {state}"
+    if state.value.startswith("no_"):   # nothing decided it: that is the answer
+        return head
+    why = list(dict.fromkeys(e.finding() for e in evidence if e.contributes is state))
+    if not why:
+        return head
+    sentences = [w[0].upper() + w[1:] for w in why[:limit]]
+    if len(why) > limit:
+        sentences.append(f"And {len(why) - limit} more")
+    return ". ".join([head, *sentences]) + "."
+
+
 @dataclass(frozen=True)
 class Evidence:
     """Why a verdict says what it says. Always present, always specific."""
@@ -403,9 +431,14 @@ class Evidence:
         stays in the data fields; this is the human half of the same
         evidence. A ruleset note folds in plainly when there is one.
         """
-        where = (f'the ingredient "{self.ingredient}"'
+        body = self.finding()
+        return f"{body}. {self.note}" if self.note else body
+
+    def finding(self) -> str:
+        """Which ingredient, which term and what it means, without the note."""
+        where = (f'the ingredient "{quoted(self.ingredient)}"'
                  if self.ingredient else "the recipe")
-        term = self.matched_term
+        term = quoted(self.matched_term)
         if self.contributes is AllergenState.CONTAINS:
             body = (f"{where} contains {term}" if term
                     else f"{where} contains the allergen")
@@ -416,7 +449,7 @@ class Evidence:
             body = f"{where} could not be screened"
         else:  # NO_KNOWN_INGREDIENT_IDENTIFIED — the coverage record
             body = f"{where} shows no known ingredient identified"
-        return f"{body}. {self.note}" if self.note else body
+        return body
 
 
 @dataclass(frozen=True)
@@ -464,11 +497,8 @@ class AllergenVerdict:
         return self.state in (AllergenState.MAY_CONTAIN, AllergenState.UNKNOWN)
 
     def explain(self) -> str:
-        """One plain sentence: the label and the state.
-
-        The evidence detail lives in ``evidence`` (data), never repeated here.
-        """
-        return f"{self.label}: {self.state}"
+        """The label, the state, and which ingredient and term decided it."""
+        return explained(self.label, self.state, self.evidence)
 
     def __str__(self) -> str:  # pragma: no cover - human-facing only
         return f"{self.label}: {self.state}"
@@ -505,8 +535,9 @@ class ScreeningDecision:
         return self.allowed
 
     def reasons(self) -> tuple[str, ...]:
-        """Each blocking verdict as one plain sentence; detail is in evidence."""
-        return tuple(f"{v.label}: {v.state}" for v in self.blocking)
+        """Each blocking verdict, with the first ingredient that decided it."""
+        return tuple(explained(v.label, v.state, v.evidence, limit=1)
+                     for v in self.blocking)
 
 
 @dataclass(frozen=True)
