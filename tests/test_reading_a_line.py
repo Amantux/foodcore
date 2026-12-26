@@ -252,3 +252,14 @@ def test_the_harmless_words_are_exactly_these():
     assert set(STOP_PHRASES) == {
         "zest and juice", "juice and zest", "leaves only", "leaves picked", "see note",
         "trimmings removed"}
+
+
+@pytest.mark.parametrize("fruit", [
+    "apple", "apples", "pear", "banana", "peach", "nectarine", "plum", "grape", "fig",
+    "pineapple", "cherries", "cranberries", "strawberries", "raspberries", "blueberries",
+    "blackberries", "kiwi", "melon", "mango", "apricots", "fruit"])
+def test_dried_fruit_may_contain_sulfites(fruit):
+    """Mutation-checked: "dried apple" was clear and "dried fruit" was not."""
+    assert _states(f"dried {fruit}")["sulfites"] == "may_contain"
+    assert _states(f"dry {fruit}")["sulfites"] == "unknown"
+    assert _states(f"{fruit}, dried")["sulfites"] == "unknown"

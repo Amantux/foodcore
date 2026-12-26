@@ -30,6 +30,10 @@ What a host app will notice. Rule and dataset-schema history is in the README.
   because dried mango may contain sulfites. "Trimmings" are read after a fish
   only. "Scraps", "for the sauce" and "for the topping" stay `unknown` too.
 
+- **Dried fruit by name may contain sulfites**, as "dried fruit", dried mango and
+  dried apricots already did: apple, pear, banana, peach, nectarine, plum, grape,
+  fig, pineapple, cherry, kiwi, melon and the berries. Sources are in the rules.
+
 Rule versions: `allergens/2026.12.2`, `dietary/2026.12.2`, `text/2026.12.1`.
 
 ## 0.3.1 (2026-12-26)

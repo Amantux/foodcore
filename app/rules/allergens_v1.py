@@ -248,6 +248,19 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
 
 # Terms that USUALLY but not always carry the allergen. These can only ever
 # produce `may_contain`: never a `contains`, and never a clearance.
+# Fruits that may be sold dried with sulphur dioxide, by name, so that "dried
+# apple" says what "dried fruit" does. Health Canada lists "dried fruits and
+# vegetables, such as apricots, coconut and raisins, mango" among foods that often
+# contain sulphites ("Sulphites - Priority allergens"). UK SI 1995/3187, Schedule 2
+# Part B, sets a maximum for dried peaches, grapes, prunes and figs, for bananas,
+# for apples and pears, and for "other" dried fruits, which pineapple and the
+# berries fall under: they may be treated, and the note does not say how often.
+DRIED_FRUIT: tuple[str, ...] = (
+    "apple", "pear", "banana", "peach", "nectarine", "plum", "grape", "fig",
+    "pineapple", "cherry", "cranberry", "strawberry", "raspberry", "blueberry",
+    "blackberry", "kiwi", "melon",
+)
+
 MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
     "wheat": (
         ("noodles", "noodles may be wheat, rice or buckwheat"),
@@ -406,6 +419,7 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("balsamic vinegar", "commonly sulfited"),
         ("dried apricots", "commonly sulfited"),
         ("dried fruit", "commonly sulfited"),
+        *((f"dried {fruit}", "dried fruit is commonly sulfited") for fruit in DRIED_FRUIT),
         ("cider", "commonly sulfited"),
     ),
 }
