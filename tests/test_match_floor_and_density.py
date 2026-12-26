@@ -10,11 +10,13 @@ from foodcore import FoodRecord, Portion, SourceRecord
 from foodcore.convert import CONVERT_VERSION, PackageSize, convert, convert_text
 from foodcore.rules.household_v1 import (
     AS_IS,
+    DRY_STAPLES,
     HOUSEHOLD_FOODS,
     REFUSED_NAMES,
     household_source_id,
-    picks_a_state,
+    is_usual_meaning,
 )
+from foodcore.units import VOLUME_ML, tokenise
 
 
 @pytest.mark.parametrize("name", [
@@ -43,7 +45,7 @@ def test_a_lone_candidate_still_needs_evidence(shipped_dataset, name):
     ("paprika", "171329"), ("sesame oil", "171016"),
     ("light corn syrup", "168837"), ("feta", "173420"),
     ("cayenne pepper", "170932"), ("romaine lettuce", "169247"),
-    ("cooked millet", "168871"), ("red lentils", "174284"),
+    ("cooked millet", "168871"), ("raw red lentils", "174284"),
     ("fresh thyme", "173470"), ("hard boiled egg", "173424"),
 ])
 def test_whole_name_segments_are_evidence(shipped_dataset, name, fdc_id):
@@ -120,6 +122,75 @@ def test_a_plain_name_takes_the_as_is_state_and_says_so(
     assert "assumed" not in said.provenance.source_id
 
 
+def test_an_assumed_state_is_marked_whatever_the_unit(shipped_dataset):
+    """A quart used to be 480 g "calculated" at 0.8 while the cup it is four of
+    was "inferred" at 0.6. Only a row USDA publishes for that very unit, with no
+    state in its words, is not an assumption. Mutation-checked: deriving from
+    the unqualified rows, or returning the derived confidence, fails."""
+    published = set()
+    for fdc_id in AS_IS:
+        food = shipped_dataset.food_by_source_id(fdc_id)
+        for unit in VOLUME_ML:
+            there = convert(1, unit, "g", food=food, dataset=shipped_dataset)
+            back = convert(there.value, "g", unit, food=food, dataset=shipped_dataset)
+            assert back.value == pytest.approx(1.0), (fdc_id, unit)
+            for got in (there, back):
+                if got.provenance.method != "inferred":
+                    published.add((fdc_id, unit))
+                    continue
+                assert got.provenance.confidence == 0.6, (fdc_id, unit)
+                assert "?assumed=" in got.provenance.source_id, (fdc_id, unit)
+    assert published == {("169656", "tsp"), ("170859", "tbsp"), ("170858", "tbsp")}
+
+
+def test_a_bottle_weighed_with_an_assumed_state_says_so(shipped_dataset):
+    """Mutation-checked: this used to be "declared" at 0.95, as if the label
+    had given the weight."""
+    size = PackageSize(net_ml=500.0, source_id="pkg:1")
+    cream, milk = (shipped_dataset.food_by_source_id(i) for i in ("170859", "171265"))
+    got = convert(1, "bottle", "g", food=cream, dataset=shipped_dataset, package=size)
+    assert (got.provenance.method, got.provenance.confidence) == ("inferred", 0.6)
+    assert got.provenance.source_id == "pkg:1+170859#87433?assumed=fluid"
+    plain = convert(1, "bottle", "g", food=milk, dataset=shipped_dataset, package=size)
+    assert plain.provenance.method == "declared"
+
+
+@pytest.mark.parametrize("fdc_id, unit, grams", [
+    ("172234", "tsp", 5.0),     # mustard, "tsp or 1 packet"
+    ("167565", "cup", 174.0),   # Butterfinger, "cup BB's"
+    ("167755", "pint", 312.0),  # raspberries, "pint as purchased, yields"
+    ("167762", "pint", 357.0),  # strawberries, the same
+])
+def test_a_pack_or_a_shape_is_not_a_preparation(shipped_dataset, fdc_id, unit, grams):
+    """Mutation-checked: dropping any of the three words refuses its rows."""
+    food = shipped_dataset.food_by_source_id(fdc_id)
+    got = convert(1, unit, "g", food=food, dataset=shipped_dataset)
+    looked_up = shipped_dataset.portion_grams(food.key, unit, version=CONVERT_VERSION)
+    assert (got.value, looked_up.value) == (grams, grams)
+
+
+def test_a_heaped_pint_box_is_not_a_measure_of_volume(shipped_dataset):
+    """Raspberries: 123 g a cup, so 520 g a litre. The box would say 659."""
+    berries = shipped_dataset.food_by_source_id("167755")
+    got = convert(1, "l", "g", food=berries, dataset=shipped_dataset)
+    assert got.value == pytest.approx(123 / 0.236588, rel=1e-3)
+
+
+@pytest.mark.parametrize("fdc_id, grams", [("169692", 144.0), ("168775", None)])
+def test_the_mix_for_half_a_cup_is_not_a_cup_of_mix(shipped_dataset, fdc_id, grams):
+    """"portion, amount to make 1/2 cup" is 2.5 g of a diet gelatin. It is not
+    offered as a kind of cup, and it does not block the published tablespoon.
+    Mutation-checked: treating it as a plain cup answers 2.5 and 21."""
+    food = shipped_dataset.food_by_source_id(fdc_id)
+    got = convert(1, "cup", "g", food=food, dataset=shipped_dataset)
+    looked_up = shipped_dataset.portion_grams(food.key, "cup", version=CONVERT_VERSION)
+    assert looked_up.reason == "no_portion_data"
+    if grams is None:
+        assert got.reason == "no_portion_record"
+    else:
+        assert got.value == pytest.approx(grams, abs=0.01)
+
+
 @pytest.mark.parametrize("text, grams", [
     ("1 cup heavy cream", 238.0), ("1 cup whipped heavy cream", 120.0),
     ("1 cup powdered sugar", 120.0), ("1 cup sifted powdered sugar", 100.0),
@@ -145,6 +216,44 @@ def test_as_is_is_only_for_one_food_before_and_after_a_kitchen_step(shipped_data
         states = {p.qualifier for p in food.qualified_portions("cup")}
         assert as_is in states and len(states) == 2 and why, fdc_id
         assert states <= {"fluid", "whipped", "sifted", "unsifted"}, fdc_id
+
+
+def test_the_reviewed_traps_are_exactly_these():
+    """The list is written out here so that deleting a row is a decision. The
+    test below runs over the table itself, and cannot notice a missing one."""
+    assert set(REFUSED_NAMES) == {
+        "arrowroot", "boiled chicken", "canned jackfruit", "canned spaghetti",
+        "dried milk", "dried mushrooms", "dried walnuts", "dry grated cheese",
+        "frozen apricots", "frozen peaches", "frozen sliced peaches",
+        "ground pork sausage", "ground sausage", "instant green tea",
+        "mustard seed", "powdered milk", "raw ground pork sausage",
+        "raw ground sausage", "salted cabbage", "sliced frozen strawberries",
+        "sliced salami", "smoked cooked ham", "smoked italian sausage",
+        "sweetened cherries", "sweetened mango", "venison", "whipped topping",
+    }
+
+
+@pytest.mark.parametrize("name", [
+    "frozen chicken thighs",   # breaded
+    "canned pork sausage",     # chicken, beef and pork
+    "low-fat pork sausage",    # turkey, pork and beef
+    "smoked chicken sausage",  # the same, skinless
+])
+def test_a_named_meat_is_not_answered_with_another(shipped_dataset, name):
+    """Mutation-checked: without `_another_meat` all four are confident."""
+    match = shipped_dataset.resolve_food(name)
+    assert match.candidates and not match.confident
+
+
+@pytest.mark.parametrize("name, fdc_id", [
+    ("chicken stock", "172884"),
+    ("new england brand sausage", "174588"),   # pork and beef; the name says neither
+])
+def test_the_meat_rule_needs_a_meat_and_another_one(shipped_dataset, name, fdc_id):
+    """Mutation-checked: applying it to a phrase that names no meat refuses the
+    second."""
+    match = shipped_dataset.resolve_food(name)
+    assert match.confident and match.food.source_id == fdc_id
 
 
 @pytest.mark.parametrize("name", sorted(REFUSED_NAMES))
@@ -189,12 +298,18 @@ def test_resolve_food_knows_the_cooking_words(shipped_dataset, name, fdc_id):
 @pytest.mark.parametrize("word, fdc_id, grams", [
     ("rice", "168877", 185.0), ("oats", "173904", 81.0),
     ("lentils", "172420", 192.0), ("quinoa", "168874", 170.0),
+    # One member of a family, or one flavour.
+    ("oil", "171413", 216.0), ("cream", "170859", 238.0),
+    ("yogurt", "171284", 245.0), ("yoghurt", "171284", 245.0),
+    # Not in the table: the matcher's own match, on a row that says raw.
+    ("red lentils", "174284", 192.0), ("pink lentils", "174284", 192.0),
+    ("split green peas", "172428", 196.0),
 ])
-def test_a_word_that_could_mean_cooked_is_not_an_identity(
+def test_a_usual_meaning_is_not_an_identity(
         shipped_dataset, word, fdc_id, grams):
-    """A recipe measures it dry, so the text converts; a stored product may be
-    either, so the name alone is not confident. Mutation-checked: ignoring the
-    flag makes all four confident."""
+    """A recipe means that row, so the text converts; a stored product may be
+    something else, so the name alone is not confident. Mutation-checked:
+    ignoring the flag, or the note on matcher results, makes them confident."""
     match = shipped_dataset.resolve_food(word)
     assert not match.confident and match.food is None and match.convention
     assert match.candidates[0][0].source_id == fdc_id
@@ -204,10 +319,31 @@ def test_a_word_that_could_mean_cooked_is_not_an_identity(
     assert "household/" in got.provenance.version
 
 
-def test_the_words_that_pick_a_state_are_the_reviewed_four(shipped_dataset):
+@pytest.mark.parametrize("name, fdc_id", [
+    ("raw red lentils", "174284"),   # says so
+    ("cooked millet", "168871"),
+    ("carrots", "170393"),           # fresh: raw is how it is bought
+])
+def test_a_stated_or_fresh_food_is_still_an_identity(shipped_dataset, name, fdc_id):
+    match = shipped_dataset.resolve_food(name)
+    assert match.confident and match.food.source_id == fdc_id
+
+
+def test_every_dry_staple_is_published_cooked_too(shipped_dataset):
+    """Otherwise nobody can have meant the cooked one."""
+    heads = {}
+    for row in shipped_dataset._query("SELECT name FROM food"):
+        heads.setdefault(tokenise(row["name"].split(",")[0]), set()).update(
+            tokenise(row["name"]))
+    for head in DRY_STAPLES:
+        assert "cooked" in heads[head] and heads[head] & {"raw", "dry", "uncooked"}, head
+
+
+def test_the_words_with_only_a_usual_meaning_are_the_reviewed_eight(shipped_dataset):
     """All 95 entries were read for this. The others stay confident."""
-    flagged = {w for w in HOUSEHOLD_FOODS if picks_a_state(w)}
-    assert flagged == {"rice", "oats", "lentils", "quinoa"}
+    flagged = {w for w in HOUSEHOLD_FOODS if is_usual_meaning(w)}
+    assert flagged == {"rice", "oats", "lentils", "quinoa",
+                       "oil", "cream", "yogurt", "yoghurt"}
     for word in HOUSEHOLD_FOODS.keys() - flagged:
         assert shipped_dataset.resolve_food(word).confident, word
 

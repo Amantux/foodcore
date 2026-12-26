@@ -80,8 +80,9 @@ from .rules.household_v1 import (
     AS_IS,
     household_note,
     household_source_id,
-    picks_a_state,
+    is_usual_meaning,
     refused_name,
+    usual_state_note,
 )
 from .rules.household_v1 import CONFIDENCE as AS_IS_CONFIDENCE
 from .units import SCALE_VOLUMES, VOLUME_ML, measure_key, tokenise
@@ -313,6 +314,16 @@ class FoodRow:
     source_id: str
 
 
+#: Qualifiers of a volume row that name the pack or the shape it was sold in.
+#: Read from all 141 the dataset has: "tsp or 1 packet" (prepared mustard),
+#: "cup BB's" (the round Butterfinger) and "pint as purchased, yields" (berries).
+_NOT_A_PREPARATION = frozenset({"packet", "bb's", "as purchased yields"})
+
+#: "portion, amount to make 1/2 cup": the dry mix for half a cup of dessert, so
+#: not the weight of a cup of anything. Never a choice for "which cup?".
+_NOT_THIS_MEASURE = "portion amount to make"
+
+
 @dataclass(frozen=True)
 class Portion:
     """One measured household portion. ``grams_per_unit`` is the useful bit."""
@@ -334,6 +345,13 @@ class Portion:
     def grams_per_unit(self) -> float:
         """Divide by `amount`: upstream's '3 cloves = 9 g' is 3 g per clove."""
         return self.gram_weight / self.amount if self.amount else 0.0
+
+    @property
+    def preparation(self) -> str:
+        """``qualifier``, or "" when USDA's words describe no preparation:
+        "tsp or 1 packet" is a teaspoon."""
+        plain = self.measure in VOLUME_ML and self.qualifier in _NOT_A_PREPARATION
+        return "" if plain else self.qualifier
 
 
 #: States that must never be collapsed into one another. Spec FR-01's regression
@@ -413,7 +431,7 @@ class FoodRecord:
         if qualifier is None:
             same = [p for p in self.portions
                     if p.measure == measure and p.gram_weight > 0
-                    and not p.qualifier and p.size == size]
+                    and not p.preparation and p.size == size]
         else:
             same = [p for p in self.portions
                     if p.measure == measure and p.gram_weight > 0
@@ -431,20 +449,27 @@ class FoodRecord:
         """Rows for `measure` that carry a preparation qualifier — the ones
         `portion()` deliberately refuses to choose between."""
         return tuple(p for p in self.portions
-                     if p.measure == measure and p.qualifier and p.size is None)
+                     if p.measure == measure and p.preparation and p.size is None
+                     and p.qualifier != _NOT_THIS_MEASURE)
+
+    @property
+    def as_is_state(self) -> str:
+        """The state the food is in before a kitchen step: cream "fluid",
+        powdered sugar "unsifted". "" for any food not in the reviewed
+        ``AS_IS`` table."""
+        entry = AS_IS.get(self.source_id) if self.provider == "usda" else None
+        return entry[0] if entry else ""
 
     def as_is_portion(self, measure: str) -> Portion | None:
-        """The row for `measure` in the state the food is in before a kitchen
-        step: cream as poured, powdered sugar unsifted. None for any food not
-        in the reviewed ``AS_IS`` table.
-        """
-        entry = AS_IS.get(self.source_id) if self.provider == "usda" else None
-        return self.portion(measure, qualifier=entry[0]) if entry else None
+        """The row for `measure` in that state, or None."""
+        state = self.as_is_state
+        return self.portion(measure, qualifier=state) if state else None
 
-    def volume_portion(self, near: str | None = None) -> Portion | None:
-        """The unqualified volume portion to derive a density from when the
-        asked-for volume unit has no portion row of its own (2 litres of milk
-        from the published quart).
+    def volume_portion(self, near: str | None = None, *,
+                       state: str = "") -> Portion | None:
+        """The volume portion to derive a density from when the asked-for
+        volume unit has no portion row of its own (2 litres of milk from the
+        published quart): an unqualified one, or one published as ``state``.
 
         ``near`` is that unit. A spoon and a cup of one food pack differently
         (grated parmesan: 5 g a tablespoon, 100 g a cup, which is 25% denser),
@@ -453,7 +478,9 @@ class FoodRecord:
         """
         vols = [p for p in self.portions
                 if p.measure in VOLUME_ML and p.size is None and p.gram_weight > 0
-                and p.amount > 0 and not p.qualifier]
+                and p.amount > 0 and p.preparation == state
+                # A pint box of berries is heaped, so it is no measure of volume.
+                and p.qualifier != "as purchased yields"]
         if not vols:
             return None
 
@@ -477,8 +504,9 @@ class FoodMatch:
     #: Why this food, when the choice is a cooking convention ("flour" means
     #: wheat flour) and not the food's own name. Empty for an ordinary match.
     #: The weight is still measured; only the identification is assumed.
-    #: Set with ``confident=False`` when the convention picks raw or dry over
-    #: cooked ("rice"): the first candidate is the usual meaning in a recipe.
+    #: Set with ``confident=False`` when a stored product of that name could be
+    #: something else ("rice" cooked, "oil" sunflower): the first candidate is
+    #: the usual meaning in a recipe.
     convention: str = ""
 
     @property
@@ -541,6 +569,21 @@ def _unasked_state(query: set[str], description: str) -> bool:
     """True when the row says it was transformed and the query did not."""
     asked = query | {"cooked"} if "boiled" in query else query
     return bool(_TRANSFORMED & set(tokenise(description)) - asked)
+
+
+#: Words that name whose meat it is, as `tokenise` leaves them.
+_ANIMALS = frozenset({
+    "chicken", "turkey", "duck", "goose", "beef", "veal", "pork", "lamb",
+    "mutton", "goat", "bison", "deer", "elk", "rabbit",
+})
+
+
+def _another_meat(query: set[str], row: tuple[str, ...]) -> bool:
+    """True when the query names an animal and the row adds one, or a coating,
+    that it did not: "pork sausage" is not "Sausage, turkey, pork, and beef"."""
+    if not query & _ANIMALS:
+        return False
+    return bool((_ANIMALS | {"breaded"}) & set(row) - query)
 
 
 def _names_whole_segments(query: set[str], description: str) -> bool:
@@ -861,10 +904,10 @@ class Dataset:
 
         Two reviewed tables in ``rules.household_v1`` are applied first. A
         listed cooking word ("flour", "heavy cream") names its row, and the
-        match says so in ``convention``. Where the listed row is raw or dry and
-        the word could mean cooked ("rice"), it is only the first candidate. A
-        listed trap ("boiled chicken", which
-        only chicken feet match) is never confident.
+        match says so in ``convention``. Where a product of that name could be
+        something else ("rice" cooked, "oil" sunflower), the row is only the
+        first candidate. A listed trap ("boiled chicken", which only chicken
+        feet match) is never confident.
 
         SQL does the prefiltering and Python does the deciding: the token index
         narrows the table to the foods containing every query token, then the
@@ -899,7 +942,8 @@ class Dataset:
             head = tokenise(row["name"].split(",")[0])
             if tuple(q) == tuple(head) or set(q) == set(head):
                 score = _SCORE_HEAD_EXACT
-            elif _unasked_state(set(q), row["name"]):
+            elif (_unasked_state(set(q), row["name"])
+                  or _another_meat(set(q), rec_tokens)):
                 score = _SCORE_ANYWHERE
             elif set(q) <= set(head):
                 score = _SCORE_HEAD_SUBSET
@@ -911,7 +955,8 @@ class Dataset:
 
         refused = refused_name(query)
         # A row called exactly that is not the trap that was reviewed.
-        if refused is not None and all(s < _SCORE_HEAD_EXACT for _, s in scored):
+        if refused is not None and all(set(tokenise(row["name"])) != set(q)
+                                       for row, _ in scored):
             offered = [r for r in map(self._usda_food, refused) if r]
             return self._match(query, False, offered, _SCORE_ANYWHERE,
                                [(row, min(s, _SCORE_ANYWHERE)) for row, s in scored])
@@ -923,12 +968,19 @@ class Dataset:
         second = scored[1][1] if len(scored) > 1 else 0
         confident = top >= _SCORE_HEAD_SUBSET and (top - second) >= 30
         source_id = household_source_id(query)
-        if source_id and not (confident and scored[0][0]["source_id"] == source_id):
+        usual = is_usual_meaning(query)
+        if source_id and (usual or not confident
+                          or scored[0][0]["source_id"] != source_id):
             # None when this dataset lacks the row: no default, not an error.
             food = self._usda_food(source_id)
             if food is not None:
-                return self._match(query, not picks_a_state(query), [food], _SCORE_HOUSEHOLD, scored,
+                return self._match(query, not usual, [food],
+                                   _SCORE_HOUSEHOLD, scored,
                                    convention=household_note(query))
+        if confident and scored[0][0]["provider"] == "usda":
+            note = usual_state_note(query, scored[0][0]["name"])
+            if note:
+                return self._match(query, False, [], 0, scored, convention=note)
         return self._match(query, confident, [], 0, scored)
 
     def _usda_food(self, source_id: str) -> FoodRecord | None:

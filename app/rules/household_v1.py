@@ -58,11 +58,11 @@ CONFIDENCE = 0.6
 #: still reaches provenance through the resolved food itself.
 SOURCE = "internal"
 
-class PicksAState(NamedTuple):
-    """A table entry whose row is raw or dry where the word could as well mean
-    cooked. "1 cup rice" in a recipe is measured dry, so ``convert_text`` uses
-    the row and says so. A product called "rice" may be either, so
-    ``resolve_food`` offers the row first and is not confident.
+class UsualMeaning(NamedTuple):
+    """A table entry that says what a RECIPE means by the word, where a stored
+    product of that name could be something else: "rice" may be cooked, "oil"
+    may be sunflower, "yogurt" may be a flavoured one. ``convert_text`` uses the
+    row and says so. ``resolve_food`` offers it first and is not confident.
 
     Fresh produce is not marked: a raw carrot is simply a carrot as bought.
     """
@@ -79,7 +79,7 @@ class PicksAState(NamedTuple):
 #: write are listed explicitly rather than stemmed, because stemming "oats" to
 #: "oat" would collide with "Oil, oat" — a real near-miss found while building
 #: this table.
-HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | PicksAState] = {
+HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | UsualMeaning] = {
     # --- baking staples ---
     "flour": ("168894", "Wheat flour, white, all-purpose, enriched, bleached",
               "unqualified flour in a Western recipe is wheat, white, plain"),
@@ -103,7 +103,7 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | PicksAState] = {
     "baking soda": ("175040", "Leavening agents, baking soda", "exact"),
     "bicarbonate of soda": ("175040", "Leavening agents, baking soda", "British name"),
     "vanilla extract": ("173471", "Vanilla extract", "exact"),
-    "oats": PicksAState("173904", "Cereals, oats, regular and quick, not fortified, dry",
+    "oats": UsualMeaning("173904", "Cereals, oats, regular and quick, not fortified, dry",
              "dry, as bought; cooked oats are a different weight entirely"),
 
     # --- flours and sugars the matcher reaches but cannot name ---
@@ -161,10 +161,10 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | PicksAState] = {
                 "search for 'ketchup' can ever find it -- the single clearest "
                 "case for this table existing"),
     "tomato ketchup": ("168556", "Catsup", "as written on the bottle"),
-    "lentils": PicksAState("172420", "Lentils, raw",
+    "lentils": UsualMeaning("172420", "Lentils, raw",
                 "192 g/cup RAW. Cooked lentils are a different weight; a line "
                 "saying 'cooked' carries that word and is handled upstream"),
-    "quinoa": PicksAState("168874", "Quinoa, uncooked",
+    "quinoa": UsualMeaning("168874", "Quinoa, uncooked",
                "170 g/cup UNCOOKED. The cooked row (168917) is 185 and is the "
                "one a description search lands on first"),
     "parsley": ("170416", "Parsley, fresh",
@@ -178,13 +178,13 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | PicksAState] = {
     "whole milk": ("171265", "Milk, whole, 3.25% milkfat, with added vitamin D", "named"),
     "butter": ("173410", "Butter, salted",
                "salted is the default tub; unsalted differs in sodium, not weight"),
-    "cream": ("170859", "Cream, fluid, heavy whipping",
+    "cream": UsualMeaning("170859", "Cream, fluid, heavy whipping",
               "unqualified cream in cooking is heavy/double"),
     "heavy cream": ("170859", "Cream, fluid, heavy whipping", "named"),
     "double cream": ("170859", "Cream, fluid, heavy whipping", "British name"),
     "sour cream": ("171257", "Cream, sour, cultured", "exact"),
-    "yogurt": ("171284", "Yogurt, plain, whole milk", "unqualified yogurt is plain, whole"),
-    "yoghurt": ("171284", "Yogurt, plain, whole milk", "British spelling"),
+    "yogurt": UsualMeaning("171284", "Yogurt, plain, whole milk", "unqualified yogurt is plain, whole"),
+    "yoghurt": UsualMeaning("171284", "Yogurt, plain, whole milk", "British spelling"),
     "parmesan": ("171247", "Cheese, parmesan, grated",
                  "recipes call for it grated, which is how it is measured"),
     "mozzarella": ("170845", "Cheese, mozzarella, whole milk", "whole milk is the default"),
@@ -197,7 +197,7 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | PicksAState] = {
     "eggs": ("171287", "Egg, whole, raw, fresh", "plural as written"),
 
     # --- fats and liquids ---
-    "oil": ("171413", "Oil, olive, salad or cooking",
+    "oil": UsualMeaning("171413", "Oil, olive, salad or cooking",
             "ambiguous in principle; olive is the commonest cooking oil in the "
             "recipe corpus these apps import, and all cooking oils are within "
             "a few percent of each other by density anyway"),
@@ -223,7 +223,7 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str] | PicksAState] = {
     "celery": ("169988", "Celery, raw", "exact"),
 
     # --- grains ---
-    "rice": PicksAState("168877", "Rice, white, long-grain, regular, raw, enriched",
+    "rice": UsualMeaning("168877", "Rice, white, long-grain, regular, raw, enriched",
              "RAW is the critical half: a cup of cooked rice weighs a quarter "
              "less, and a recipe measuring rice measures it dry"),
     "salt": ("173468", "Salt, table", "exact"),
@@ -321,6 +321,15 @@ REFUSED_NAMES: dict[str, tuple[tuple[str, ...], str]] = {
     "frozen sliced peaches": ((), "matched sweetened ones, as above"),
     "frozen apricots": ((), "matched sweetened ones; the phrase does not say so"),
     "sliced frozen strawberries": (("168173",), "matched sweetened ones"),
+    "smoked italian sausage": ((), "matched a turkey one; the ordinary one is pork"),
+    "dry grated cheese": ((), "matched reduced-fat parmesan; the phrase names no cheese"),
+    "arrowroot": (("170684",), "matched the raw root; a cook means the starch"),
+    "canned jackfruit": ((), "matched syrup pack; the one cooks use is in brine"),
+    "instant green tea": ((), "matched a decaffeinated, lemon, fortified one"),
+    "smoked cooked ham": ((), "matched a honey ham"),
+    "sliced salami": ((), "matched one with 50% less sodium"),
+    "venison": (("173855",), "matched one Alaskan species; any deer is venison"),
+    "whipped topping": (("170868", "170867"), "matched a low-fat one"),
 }
 _REFUSED_TOKENS = {frozenset(tokenise(name)): ids
                    for name, (ids, _why) in REFUSED_NAMES.items()}
@@ -344,6 +353,32 @@ def refused_name(food_text: str) -> tuple[str, ...] | None:
     return _REFUSED_TOKENS.get(frozenset(tokenise(food_text)))
 
 
+#: First segments, as tokens, of the grains and pulses USDA files both dry and
+#: cooked. The fresh ones among them (green beans, garden peas, sprouts) are
+#: told apart by ``MATURE``.
+DRY_STAPLES = frozenset(tokenise(name) for name in (
+    "Lentils", "Rice", "Wild rice", "Quinoa", "Barley", "Bulgur", "Couscous",
+    "Millet", "Spelt", "Teff", "Wheat", "Amaranth grain", "Buckwheat groats",
+    "Oat bran", "Pasta", "Spaghetti", "Macaroni", "Noodles", "Rice noodles",
+))
+_DRY = {"raw", "dry", "uncooked"}
+
+
+def usual_state_note(food_text: str, description: str) -> str:
+    """Why a matched row is only the usual meaning, or "" when it is simply the
+    food: "red lentils" matched the raw row, and nobody said raw.
+
+    The same rule as :class:`UsualMeaning`, for names that are not in the table.
+    """
+    said, row = set(tokenise(food_text)), tokenise(description)
+    staple = (tokenise(description.split(",")[0]) in DRY_STAPLES or {"mature", "seed"} <= set(row))
+    if (not staple or not _DRY & set(row) or "sprouted" in row
+            or said & (_DRY | {"dried", "cooked", "boiled"})):
+        return ""
+    return (f"{' '.join(food_text.lower().split())!r} taken as {description!r}: "
+            "a recipe measures it dry; a stored one may be cooked")
+
+
 def household_source_id(food_text: str) -> str | None:
     """The FDC id a cook's bare word means, or None if this is not one.
 
@@ -357,10 +392,11 @@ def household_source_id(food_text: str) -> str | None:
     return entry[0] if entry else None
 
 
-def picks_a_state(food_text: str) -> bool:
-    """True when the word's entry chooses raw or dry and nobody said so."""
+def is_usual_meaning(food_text: str) -> bool:
+    """True when the word's entry is good for a recipe line but not enough to
+    say what a stored product is."""
     key = " ".join((food_text or "").lower().split())
-    return isinstance(HOUSEHOLD_FOODS.get(key), PicksAState)
+    return isinstance(HOUSEHOLD_FOODS.get(key), UsualMeaning)
 
 
 def household_note(food_text: str) -> str:

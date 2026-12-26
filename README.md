@@ -158,19 +158,22 @@ Two ways to get from a name to a food, and they are not interchangeable:
   `confident` before using `.food`; show `describe()` when you cannot.
 
   Two reviewed tables in `foodcore.rules.household_v1` come first. A listed
-  cooking word names its usual food: `"flour"` is white wheat flour. Unless the matcher had picked that row by itself, the match
-  carries the reason in `convention`, and the
-  alternatives stay in `candidates`. **The weight is measured but the choice of
-  food is assumed**, so show `convention` where the difference matters, or treat
-  a match that has one as unconfirmed. (`convert_text` stamps such answers
-  `inferred`, confidence 0.6; `convert` only sees the food you pass it.)
+  cooking word names its usual food: `"flour"` is white wheat flour. Unless the
+  matcher had picked that row by itself, the match carries the reason in
+  `convention`, and the alternatives stay in `candidates`. **The weight is
+  measured but the choice of food is assumed**, so show `convention` where the
+  difference matters, or treat a match that has one as unconfirmed.
+  (`convert_text` stamps such answers `inferred`, confidence 0.6; `convert` only
+  sees the food you pass it.) A listed trap, such as `"boiled chicken"`, which
+  only chicken feet match, is never confident.
 
-  Four words, `"rice"`, `"oats"`, `"lentils"` and `"quinoa"`, could mean raw or
-  cooked. They stay `confident=False`, with the raw or dry row a recipe means as
-  the first candidate (rice: 185 g raw, 158 g cooked per cup). `convert_text`
-  uses that row, so `"1 cup rice"` still converts. A listed
-  trap, such as `"boiled chicken"`, which only chicken feet match, is never
-  confident.
+  Some words have a usual meaning in a recipe but do not say what a stored
+  product is: `"rice"`, `"oats"`, `"lentils"` and `"quinoa"` may be cooked,
+  `"oil"`, `"cream"` and `"yogurt"` may be another kind. They stay
+  `confident=False` with the usual row as the first candidate and `convention`
+  set, and `convert_text` uses that row, so `"1 cup rice"` still converts. Any
+  other grain or pulse that matches a raw or dry row without saying so
+  (`"red lentils"`) is treated the same.
 
 `FoodRow` vs `FoodRecord` is a real distinction, not duplication: a `FoodRecord`
 whose `portions` is empty means *this food publishes no portions*, and a

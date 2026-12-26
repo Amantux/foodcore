@@ -205,7 +205,14 @@ def _grams_per_volume(unit: str, food: FoodRecord, *,
         )
     # A NAMED qualifier skips the density fallback: deriving from density
     # would silently answer a preparation the dataset does not publish.
-    near = None if qualifier is not None else food.volume_portion(near=unit)
+    near, assumed = None, False
+    if qualifier is None:
+        # A food with an as-is state is derived from its as-is rows, so a quart
+        # is the same assumption, as openly made, as the cup it comes from.
+        if food.as_is_state:
+            near = food.volume_portion(near=unit, state=food.as_is_state)
+            assumed = near is not None
+        near = near or food.volume_portion(near=unit)
     if near is None:
         return Unresolved(
             "no_portion_record",
@@ -215,8 +222,10 @@ def _grams_per_volume(unit: str, food: FoodRecord, *,
             f"so {unit} cannot be weighed",
         )
     g_per_ml = near.grams_per_unit / VOLUME_ML[near.measure]
-    return (VOLUME_ML[unit] * g_per_ml, near.source_id, CONF_PORTION_DERIVED,
-            "calculated")
+    grams = VOLUME_ML[unit] * g_per_ml
+    if assumed:
+        return (grams, assumed_ref(near), CONF_AS_IS, "inferred")
+    return (grams, near.source_id, CONF_PORTION_DERIVED, "calculated")
 
 
 def _volume_to_grams(amount: float, unit: str, food: FoodRecord,
@@ -404,6 +413,13 @@ def _combine(a: Provenance, b: Provenance) -> Provenance:
                  min(a.confidence, b.confidence), weaker.license)
 
 
+def _package_ref(package_id: str, row: str) -> str:
+    """A package's id and the food row it was weighed with, the row readable."""
+    tail = f"+{row}"
+    return bounded_ref(package_id, "package",
+                       room=MAX_PROVENANCE_FIELD_LEN - len(tail)) + tail
+
+
 def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
                      dst_kind: str | None, *, food: FoodRecord | None,
                      dataset: Dataset | None,
@@ -470,7 +486,11 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
                                    qualifier=qualifier)
             if isinstance(got, Unresolved):
                 return got
-            grams, _ = got
+            grams, gprov = got
+            if gprov.method == "inferred":    # an assumed state must stay visible
+                dprov = _prov(declared_by, _package_ref(pid, gprov.source_id),
+                              retrieved, "inferred", dprov.version,
+                              min(dprov.confidence, gprov.confidence), dprov.license)
         else:  # pragma: no cover - the guard above proves one of the two is set
             return Unresolved("no_package_size", PACKAGE_REFUSAL_NOTE)
         if dst_kind == "mass":
@@ -489,9 +509,7 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
                 return per_unit
             unit_grams, row, conf, method = per_unit
             if method == "inferred":      # an assumed state must stay visible
-                tail = f"+{food.source_id}#{row}"
-                pid = bounded_ref(pid, "package",
-                                  room=MAX_PROVENANCE_FIELD_LEN - len(tail)) + tail
+                pid = _package_ref(pid, f"{food.source_id}#{row}")
             # The version slot has carried the package's LABEL here since
             # v0.2.4, which is kept so stored values do not change — but a
             # package with no label left it empty, and Provenance refuses an
@@ -748,7 +766,7 @@ def convert_text(text: str, to_unit: str, *, dataset: Dataset | None = None,
         # A bare cooking word ("flour", "milk") is ambiguous as DATA and
         # unambiguous as LANGUAGE; the answer is stamped as that assumption.
         if match.convention:
-            usual = match.candidates[0][0]   # `food` is None for "rice": see PicksAState
+            usual = match.candidates[0][0]   # `food` is None for "rice": see UsualMeaning
             unit = unit or "piece"
             out = convert(parsed.amount, unit, to_unit, food=usual,
                           dataset=dataset, size=parsed.size, package=package,

@@ -173,10 +173,12 @@ def test_a_measure_published_only_prepared_is_not_derived_from_another(dataset):
     assert "?assumed=fluid" in got.provenance.source_id
     whipped = convert_text("1 cup cream", "g", dataset=dataset, qualifier="whipped")
     approx(whipped.value, 120.0)
-    # A measure with no row of its own still derives, at the lower confidence.
+    # A measure with no row of its own derives from that same row, so it makes
+    # the same assumption and must not look surer of itself.
     derived = convert_text("1 tsp cream", "g", dataset=dataset)
-    assert derived.provenance.confidence == 0.8
-    approx(derived.value, 29.8 / 6, tol=0.02)
+    assert derived.provenance.confidence == got.provenance.confidence
+    assert "?assumed=fluid" in derived.provenance.source_id
+    approx(derived.value, 238 / 48, tol=0.02)
 
 
 def test_volume_to_mass_without_a_food_is_refused():
