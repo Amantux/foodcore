@@ -76,7 +76,7 @@ from .provenance import (
     bounded_ref,
 )
 from .registry import SourceRecord
-from .units import METRIC_VOLUMES, VOLUME_ML, measure_key, tokenise
+from .units import SCALE_VOLUMES, VOLUME_ML, measure_key, tokenise
 
 #: Set by a host app that configures through the environment. Checked only when
 #: no explicit path is given — never as a default location.
@@ -420,9 +420,8 @@ class FoodRecord:
 
         ``near`` is that unit. A spoon and a cup of one food pack differently
         (grated parmesan: 5 g a tablespoon, 100 g a cup, which is 25% denser),
-        so a household unit takes the row closest to it in size. A metric unit
-        is a scale rather than a vessel, so it keeps the biggest row, as does
-        passing no unit.
+        so a unit takes the row closest to it in size. Units read off a scale
+        (``SCALE_VOLUMES``) keep the biggest row, as does passing no unit.
         """
         vols = [p for p in self.portions
                 if p.measure in VOLUME_ML and p.size is None and p.gram_weight > 0
@@ -432,7 +431,7 @@ class FoodRecord:
 
         def rank(p: Portion) -> tuple[float, float, str]:
             ml = VOLUME_ML[p.measure] * p.amount
-            distance = (0.0 if near is None or near in METRIC_VOLUMES
+            distance = (0.0 if near is None or near in SCALE_VOLUMES
                         else abs(math.log(ml / VOLUME_ML[near])))
             # Biggest measured volume = smallest relative measurement error.
             return (distance, -ml, p.source_id)
@@ -503,6 +502,12 @@ _FOOD_ROW_SELECT = "SELECT key, name, provider, source_id FROM food"
 _MAX_CANDIDATES = 10
 
 
+def _unasked_state(query: set[str], description: str) -> bool:
+    """True when the row says it was transformed and the query did not."""
+    asked = query | {"cooked"} if "boiled" in query else query
+    return bool(_TRANSFORMED & set(tokenise(description)) - asked)
+
+
 def _names_whole_segments(query: set[str], description: str) -> bool:
     """True when the query is made of WHOLE segments of a description.
 
@@ -514,9 +519,7 @@ def _names_whole_segments(query: set[str], description: str) -> bool:
     segments = [tokenise(s) for s in _SEGMENT_RE.split(description.lower())]
     if segments[0] not in _CATEGORIES and not set(segments[0]) <= query:
         return False
-    asked = query | {"cooked"} if "boiled" in query else query
-    if _TRANSFORMED & set(tokenise(description)) - asked:
-        return False
+    query = query - {"or"}   # the split drops it from the description too
     return set().union(*(s for s in segments if set(s) <= query)) == query
 
 
@@ -857,6 +860,8 @@ class Dataset:
             head = tokenise(row["name"].split(",")[0])
             if tuple(q) == tuple(head) or set(q) == set(head):
                 score = _SCORE_HEAD_EXACT
+            elif _unasked_state(set(q), row["name"]):
+                score = _SCORE_ANYWHERE
             elif set(q) <= set(head):
                 score = _SCORE_HEAD_SUBSET
             elif _names_whole_segments(set(q), row["name"]):

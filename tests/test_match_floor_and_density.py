@@ -6,6 +6,7 @@ word is a property of the whole catalogue.
 import pytest
 
 import foodcore
+from foodcore import FoodRecord, Portion
 from foodcore.convert import CONVERT_VERSION, PackageSize, convert, convert_text
 
 
@@ -136,3 +137,36 @@ def test_a_package_question_can_answer_its_own_refusal(shipped_dataset):
     got = convert(1, "box", "cup", food=sugar, dataset=shipped_dataset, package=box,
                   qualifier="unsifted")
     assert got.value == pytest.approx(4.0)
+
+
+@pytest.mark.parametrize("name", ["sliced tomatoes", "red corn"])
+def test_words_inside_a_long_head_do_not_excuse_an_unasked_for_state(
+        shipped_dataset, name):
+    """"Pasta with Sliced Franks in Tomato Sauce, canned entree" and "Corn with
+    red and green peppers, canned". Mutation-checked: scoring the head without
+    the `_TRANSFORMED` test turns both red."""
+    assert not shipped_dataset.resolve_food(name).confident
+
+
+def test_a_description_written_in_full_still_names_its_food(shipped_dataset):
+    """Mutation-checked: leaving "or" in the query refuses this one."""
+    match = shipped_dataset.resolve_food("Oil, sesame, salad or cooking")
+    assert match.confident and match.food.source_id == "171016"
+
+
+def test_a_fluid_ounce_is_read_off_a_jug(shipped_dataset):
+    """Sour cream: 230 g a cup, 12 g a (rounded) tablespoon. Mutation-checked:
+    treating fl oz as a spoon returns 24.0."""
+    sour = shipped_dataset.food_by_source_id("171257")
+    got = convert(1, "fl oz", "g", food=sour, dataset=shipped_dataset)
+    assert got.value == pytest.approx(28.75, abs=0.01)
+
+
+def test_a_weightless_row_refuses_rather_than_raises(shipped_dataset):
+    """Mutation-checked: `convert` promises never to raise."""
+    row = Portion(food_key="x:1", measure="cup", size=None, qualifier="",
+                  amount=0.0, gram_weight=100.0)
+    food = FoodRecord(key="usda:1", description="Broken", provider="usda",
+                      source_id="1", portions=(row,))
+    got = convert(1, "g", "cup", food=food, dataset=shipped_dataset)
+    assert got.reason == "no_portion_record"

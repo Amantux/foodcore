@@ -308,7 +308,7 @@ it. An ORM base class here would drag SQLAlchemy into every consumer.
 | Epoch | What changed |
 |---|---|
 | 1 | Initial release. |
-| 2 | `convert`: a measure the dataset publishes only prepared ("cup, sifted" / "cup, unsifted") refuses with `qualifier_required` in both directions, as `portion_grams` always did, instead of deriving a figure from another measure; a density comes from the published measure nearest the one asked for (metric units keep the largest). `resolve_food`: a lone candidate must clear the same evidence floor as any other. Nutrition, allergen and dietary output is unchanged; the epoch is shared. |
+| 2 | `convert`: a measure the dataset publishes only prepared ("cup, sifted" / "cup, unsifted") refuses with `qualifier_required` in both directions, as `portion_grams` always did, instead of deriving a figure from another measure; a density comes from the published measure nearest the one asked for (millilitres, litres and fluid ounces keep the largest). `resolve_food`: a lone candidate must clear the same evidence floor as any other. Nutrition, allergen and dietary output is unchanged; the epoch is shared. |
 
 Dataset schema history:
 

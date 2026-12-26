@@ -215,7 +215,7 @@ HOUSEHOLD_FOODS: dict[str, tuple[str, str, str]] = {
     "sweetened condensed milk": ("171275", "Milk, canned, condensed, sweetened",
                                  "as written on the can"),
     "tomato paste": ("170459", "Tomato products, canned, paste, without salt added",
-                     "262 g/cup; the only tomato paste row"),
+                     "the only tomato paste row"),
     "crushed tomatoes": ("170501", "Tomatoes, crushed, canned",
                          "crushed tomatoes are a canned product"),
     "dehydrated onions": ("170002", "Onions, dehydrated flakes", "the only dehydrated row"),

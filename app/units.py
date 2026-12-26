@@ -37,8 +37,8 @@ VOLUME_ML = {
     "cubic centimeter": 1.0,
 }
 
-#: Volume units read off a scale rather than filled like a cup or a spoon.
-METRIC_VOLUMES = {"ml", "l", "cubic centimeter"}
+#: Volume units read off a jug's scale rather than filled like a cup or spoon.
+SCALE_VOLUMES = {"ml", "l", "cubic centimeter", "fl oz"}
 
 #: Mass units, in grams. `lb` and `oz` are exact by the 1959 international
 #: yard-and-pound agreement, which is why mass<->mass is `measured`, not an

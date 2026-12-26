@@ -181,7 +181,7 @@ def _grams_per_volume(unit: str, food: FoodRecord, *,
     # A qualifier is the caller answering "say which": look for the published
     # row it names first. None keeps the unqualified-only match.
     direct = food.portion(unit, qualifier=qualifier)
-    if direct is not None:
+    if direct is not None and direct.grams_per_unit > 0:
         return (direct.grams_per_unit, direct.source_id, CONF_PORTION_DIRECT)
     # Before any density: when the asked-for measure IS published, but only
     # prepared, a figure derived from some other measure answers a question the
@@ -456,7 +456,8 @@ def _convert_package(amount: float, src: str, dst: str, src_kind: str | None,
                     f"the package is declared in ml and {dst} is a weight; a food "
                     f"reference is needed to weigh it",
                 )
-            got = _volume_to_grams(amount * package.net_ml, "ml", food, dataset)
+            got = _volume_to_grams(amount * package.net_ml, "ml", food, dataset,
+                                   qualifier=qualifier)
             if isinstance(got, Unresolved):
                 return got
             grams, _ = got
