@@ -17,7 +17,7 @@ import tempfile
 
 import foodcore
 from foodcore.allergens import AllergenState, AvoidancePolicy, SensitivityProfile, screen_text
-from foodcore.convert import convert
+from foodcore.convert import convert, convert_text
 
 
 @functools.lru_cache(maxsize=1)
@@ -56,7 +56,7 @@ def test_ids_a_host_may_have_stored_still_name_the_same_food():
 
 def test_cooking_words_name_a_food_and_say_it_was_assumed():
     for word, source_id in {
-        "flour": "168894", "milk": "171265", "rice": "168877",
+        "flour": "168894", "milk": "171265",
         "cooked rice": "169753", "heavy cream": "170859", "cake flour": "169723",
         "dry yeast": "175043", "condensed milk": "171275",
         "sweetened condensed milk": "171275", "tomato paste": "170459",
@@ -68,6 +68,16 @@ def test_cooking_words_name_a_food_and_say_it_was_assumed():
         match = _dataset().resolve_food(word)
         assert match.confident and match.food.source_id == source_id, word
         assert match.convention or word == "powdered sugar", word
+
+
+def test_a_name_that_could_mean_cooked_is_offered_not_chosen():
+    for word, source_id in {"rice": "168877", "oats": "173904",
+                            "lentils": "172420", "quinoa": "168874"}.items():
+        match = _dataset().resolve_food(word)
+        assert not match.confident and match.food is None, word
+        assert match.candidates[0][0].source_id == source_id, word
+        assert match.convention, word
+        assert convert_text(f"1 cup {word}", "g", dataset=_dataset()).resolved, word
 
 
 def test_an_assumed_state_answers_says_so_and_yields_to_a_stated_one():

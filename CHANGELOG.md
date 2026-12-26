@@ -24,9 +24,11 @@ matches that answered before now refuse, and some weights move.
 - **`resolve_food` needs evidence even for a lone candidate.** "Dried onions" is
   no longer potato chips and "whole oats" no longer a breakfast cereal. Both come
   back as unconfident candidates.
-- **`resolve_food` knows cooking words.** "Flour", "milk", "rice", "heavy cream"
-  and about 90 others now name their usual food there, not only in
-  `convert_text`. **These used to be refusals.** `FoodMatch.convention` says what
+- **`resolve_food` knows cooking words.** "Flour", "milk", "heavy cream" and
+  about 90 others now name their usual food there, not only in `convert_text`.
+  **Most used to be refusals.** "Rice", "oats", "lentils" and "quinoa" still are,
+  because they could mean raw or cooked; the raw or dry row is now the first
+  candidate, and `convert_text` answers them as before. `FoodMatch.convention` says what
   was assumed, and is empty for an ordinary match. The list wins over the matcher:
   vegetable oil, soy sauce, hazelnuts and potato chips each named an unusual
   product before.
