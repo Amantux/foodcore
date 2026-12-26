@@ -109,6 +109,7 @@ def test_public_surface_is_small_and_explicit():
         "Dataset", "Finding", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
         "load_dataset", "build_dataset", "check_dataset",
         "__version__", "RULE_EPOCH", "DATASET_SCHEMA_VERSION", "rule_version",
+        "line_query",
     }
 
 
