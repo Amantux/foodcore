@@ -2,7 +2,7 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-26)
 
 Everything since `v0.2.4`. Minor rather than patch: some conversions and name
 matches that answered before now refuse, and some weights move.
