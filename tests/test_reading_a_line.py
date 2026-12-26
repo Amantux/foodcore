@@ -364,3 +364,13 @@ def test_a_may_contain_line_reads_its_amounts_too():
 def test_the_longer_name_after_a_harmless_word_is_kept(text, allergen, state):
     """Mutation-checked, both ways: what the shorter name may hold is kept too."""
     assert _states(text)[allergen] == state
+
+
+@pytest.mark.parametrize("text", [
+    "raisin", "raisins", "sultanas", "currants", "dried coconut", "desiccated coconut"])
+def test_raisins_and_dried_coconut_may_contain_sulfites_and_nothing_else_moved(text):
+    states = _states(text)
+    assert states.pop("sulfites") == "may_contain"
+    nuts = states.pop("tree_nuts")
+    assert nuts == ("contains" if "coconut" in text else "no_known_ingredient_identified")
+    assert set(states.values()) & {"unknown", "contains", "may_contain"} == set()

@@ -246,8 +246,6 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
-# Terms that USUALLY but not always carry the allergen. These can only ever
-# produce `may_contain`: never a `contains`, and never a clearance.
 # Fruits that may be sold dried with sulphur dioxide, by name, so that "dried
 # apple" says what "dried fruit" does. Health Canada lists "dried fruits and
 # vegetables, such as apricots, coconut and raisins, mango" among foods that often
@@ -261,6 +259,8 @@ DRIED_FRUIT: tuple[str, ...] = (
     "blackberry", "kiwi", "melon",
 )
 
+# Terms that USUALLY but not always carry the allergen. These can only ever
+# produce `may_contain`: never a `contains`, and never a clearance.
 MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
     "wheat": (
         ("noodles", "noodles may be wheat, rice or buckwheat"),
@@ -420,6 +420,12 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("dried apricots", "commonly sulfited"),
         ("dried fruit", "commonly sulfited"),
         *((f"dried {fruit}", "dried fruit is commonly sulfited") for fruit in DRIED_FRUIT),
+        # Health Canada's list, quoted above DRIED_FRUIT, names raisins and coconut.
+        ("raisins", "dried fruit is commonly sulfited"),
+        ("sultanas", "dried fruit is commonly sulfited"),
+        ("currants", "dried fruit is commonly sulfited"),
+        ("dried coconut", "dried coconut may be treated with sulphur dioxide"),
+        ("desiccated coconut", "dried coconut may be treated with sulphur dioxide"),
         ("cider", "commonly sulfited"),
     ),
 }

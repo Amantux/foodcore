@@ -40,7 +40,8 @@ What a host app will notice. Rule and dataset-schema history is in the README.
 
 - **Dried fruit by name may contain sulfites**, as "dried fruit", dried mango and
   dried apricots already did: apple, pear, banana, peach, nectarine, plum, grape,
-  fig, pineapple, cherry, kiwi, melon and the berries. Sources are in the rules.
+  fig, pineapple, cherry, kiwi, melon and the berries. So may raisins, sultanas,
+  currants, and dried and desiccated coconut. Sources are in the rules.
 
 Rule versions: `allergens/2026.12.2`, `dietary/2026.12.2`, `text/2026.12.1`.
 
