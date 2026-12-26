@@ -47,6 +47,7 @@ import re
 from typing import NamedTuple
 
 from ..units import tokenise
+from .text_v1 import STOP_WORDS
 
 #: Bumped whenever a mapping changes meaning. Reaches Provenance.version, so a
 #: stored conversion can be traced to the assumption that produced it.
@@ -352,6 +353,7 @@ REFUSED_NAMES: dict[str, tuple[tuple[str, ...], str]] = {
     "ground pork sausage": ((), "matched chorizo"),
     "raw ground sausage": ((), "matched chorizo"),
     "raw ground pork sausage": ((), "matched chorizo"),
+    "meatballs": ((), "USDA's only plain row is a frozen, Italian style one"),
     "canned spaghetti": ((), "matched one with meatballs"),
     "mustard seed": ((), "matched ground mustard; whole seeds weigh more a spoon"),
     "frozen peaches": ((), "matched sweetened ones; most are sold unsweetened"),
@@ -452,6 +454,8 @@ _WORD_RE = re.compile(r"[a-z0-9%]+")
 _PLANTS = frozenset(tokenise("soy soya almond oat rice coconut cashew hazelnut hemp"))
 _DAIRY_WORDS = frozenset(tokenise("milk cream butter cheese yogurt yoghurt"))
 
+_FREE_WORDS = {"meatless": "meat", "eggless": "egg", "nondairy": "dairy"}
+
 #: FDC id -> (the qualifier the food carries before a kitchen step, why)
 #:
 #: Only for one food measured before and after whipping or sifting, which a
@@ -497,6 +501,52 @@ def is_other_milk(food_text: str, description: str) -> bool:
     dairy = {b for a, b in in_row if b in _DAIRY_WORDS and a not in _PLANTS}
     asked = {b for a, b in zip(("", *said), said) if b in _DAIRY_WORDS and a not in _PLANTS}
     return bool(dairy - asked) or any(pair not in in_row and "".join(pair) not in row for pair in pairs)
+
+
+def free_from(food_text: str) -> tuple[frozenset[str], tuple[str, ...]]:
+    """(what the name says it is free of, its other words).
+
+    "Milk free chocolate" is free of milk; "96% fat free ham" only of fat. Reads
+    "X free", "free from X", "no X", "without X", and "X and Y" in each.
+    """
+    words = tokenise(food_text)
+    claimed: set[str] = set()
+    used: set[int] = set()
+
+    def take(i: int, step: int) -> None:
+        while 0 <= i < len(words) and words[i] not in ("and", "or"):
+            claimed.add(words[i])
+            used.add(i)
+            if not (0 <= i + 2 * step < len(words) and words[i + step] in ("and", "or")):
+                return
+            i += 2 * step
+
+    for i, word in enumerate(words):
+        following = words[i + 1] if i + 1 < len(words) else ""
+        if word in _FREE_WORDS:
+            claimed.add(_FREE_WORDS[word])
+        elif word == "free" and following in ("from", "of"):
+            take(i + 2, 1)
+        elif word == "free" and following != "range":
+            take(i - 1, -1)
+        elif word in ("no", "non", "without"):
+            take(i + (2 if following in ("added", "any") else 1), 1)
+        else:
+            continue
+        used.add(i)
+    return frozenset(claimed), tuple(w for i, w in enumerate(words) if i not in used)
+
+
+def plant_dairy(food_text: str) -> tuple[str, str] | None:
+    """The last two words of "unsweetened pea milk", when they are a food and a
+    dairy word. Not "peanut milk chocolate", which is milk chocolate, or "bean
+    and cheese"."""
+    words = list(tokenise(food_text))
+    while words and (words[-1] in STOP_WORDS or words[-1].isdigit()):
+        words.pop()
+    if len(words) > 1 and words[-1] in _DAIRY_WORDS and words[-2] not in _DAIRY_WORDS:
+        return words[-2], words[-1]
+    return None
 
 
 def refused_name(food_text: str) -> tuple[str, ...] | None:
