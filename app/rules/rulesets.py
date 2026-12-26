@@ -200,6 +200,11 @@ def _build_allergens(mod) -> AllergenRuleset:
             for term in terms:
                 add(term, PhraseHit(allergen, kind, "contains"))
 
+    named = {term for terms in mod.MARKET_NAMES.values() for term in terms}
+    for allergen, terms in mod.MARKET_NAMES.items():
+        for term in terms:
+            add(term, PhraseHit(allergen, "alias", "contains"))
+
     for allergen, entries in mod.MAY_CONTAIN_TERMS.items():
         if allergen not in mod.ALLERGENS:
             raise ValueError(f"MAY_CONTAIN_TERMS names unknown allergen {allergen!r}")
@@ -236,7 +241,7 @@ def _build_allergens(mod) -> AllergenRuleset:
         major=frozenset(k for k, v in mod.ALLERGENS.items() if v[1]),
         implies=MappingProxyType({k: v[2] for k, v in mod.ALLERGENS.items()}),
         phrases=MappingProxyType(phrases),
-        opaque=frozenset(mod.OPAQUE_TERMS),
+        opaque=frozenset(mod.OPAQUE_TERMS) | named,
         precaution_markers=tuple(mod.PRECAUTION_MARKERS),
         free_from=MappingProxyType(dict(mod.FREE_FROM_CLAIMS)),
         vegan_claim_allergens=tuple(mod.VEGAN_CLAIM_ALLERGENS),

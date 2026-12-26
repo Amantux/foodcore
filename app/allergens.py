@@ -702,7 +702,10 @@ def _scan_ingredient(
     for match in matches:
         scan.recognised.append(match.phrase)
         if match.phrase in ruleset.opaque and not ing.components:
-            opaque_hit = opaque_hit or match.phrase
+            opaque_hit = opaque_hit or (
+                f"only some of what {match.phrase!r} can contain is listed"
+                if match.value else
+                f"{match.phrase!r} is a composite whose ingredients are not declared")
         for hit in match.value:  # type: ignore[attr-defined]
             assert isinstance(hit, PhraseHit)
             state = (
@@ -748,9 +751,7 @@ def _scan_ingredient(
         if t not in ruleset.stop_words and not _NUMERIC_RE.match(t)
     )
     if opaque_hit:
-        scan.unscreened.append(
-            f"{opaque_hit!r} is a composite whose ingredients are not declared"
-        )
+        scan.unscreened.append(opaque_hit)
     if unrecognised and not ing.components:
         scan.unscreened.append(
             "unrecognised: " + ", ".join(sorted(set(unrecognised)))
@@ -834,8 +835,8 @@ def screen(
                     evidence.append(_evidence(
                         ruleset, ingredient=scan.label, matched_term="",
                         allergen=key,
-                        kind=("opaque_composite" if "composite" in reason
-                              else "unrecognised_text"),
+                        kind=("unrecognised_text" if reason.startswith("unrecognised")
+                              else "opaque_composite"),
                         state=AllergenState.UNKNOWN, note=reason,
                     ))
         if evidence:

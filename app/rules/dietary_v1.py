@@ -26,6 +26,8 @@ than claiming a clearance they cannot support.
 """
 from __future__ import annotations
 
+from .allergens_v1 import MARKET_NAMES
+
 VERSION = "dietary/2026.12.1"
 LICENSE = "CC0-1.0"
 # When this rule data was last reviewed against its sources. Recorded on every
@@ -50,6 +52,7 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "pancetta", "guanciale", "ham", "gammon", "prosciutto", "salami",
         "chorizo", "pepperoni", "lamb", "lamb mince", "leg of lamb", "mutton",
         "turkey", "turkey mince", "duck", "duck breast", "duck fat", "goose",
+        "bombay duck",   # a fish; listed so the longer name bars what "duck" did
         "venison", "rabbit", "veal", "liver", "kidney", "oxtail", "ox cheek",
         "mince", "sausage", "sausages", "black pudding", "haggis", "pate",
         "chicken stock", "beef stock", "bone broth", "chicken broth",
@@ -63,7 +66,8 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "worcestershire sauce", "caviar", "roe", "bonito", "katsuobushi",
         "dashi", "surimi", "crab stick", "crab sticks", "crabstick",
         "crabsticks", "nuoc mam", "bottarga", "garum", "colatura",
-        "gentleman's relish",
+        "gentleman's relish", "seafood", "worcester sauce",
+        *MARKET_NAMES["fish"],
     ),
     "shellfish": (
         "shellfish", "crustacean", "crustaceans", "shrimp", "shrimps", "prawn",
@@ -74,6 +78,7 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "calamari", "octopus", "scallop", "scallops", "cockle", "cockles",
         "whelk", "abalone", "snail", "escargot", "winkle", "winkles",
         "mollusk", "mollusks", "cuttlefish ink",
+        *MARKET_NAMES["crustacean_shellfish"], *MARKET_NAMES["molluscs"],
     ),
     # Derived from slaughter — vegetarians avoid these as well as vegans.
     "animal_slaughter_derived": (
@@ -161,7 +166,7 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "vitamin d3", "omega 3", "caesar dressing", "caesar salad dressing",
         "kimchi", "glycerin", "glycerine", "lecithin", "enzymes",
         "flavouring", "flavoring", "shortening", "margarine",
-        "worcestershire", "sauce", "dressing", "marinade",
+        "worcestershire", "worcester sauce", "sauce", "dressing", "marinade",
     ),
 }
 
@@ -238,6 +243,7 @@ TERM_NOTES: dict[str, str] = {
     "shortening": "may contain animal fat",
     "margarine": "may contain whey, gelatin or fish-derived vitamins",
     "worcestershire": "classic recipes contain anchovy",
+    "worcester sauce": "classic recipes contain anchovy",
     "sauce": "composition undeclared",
     "dressing": "composition undeclared",
     "marinade": "composition undeclared",
