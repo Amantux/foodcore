@@ -88,6 +88,11 @@ class AllergenRuleset:
     implies: Mapping[str, tuple[str, ...]]
     phrases: Mapping[str, tuple[PhraseHit, ...]]
     opaque: frozenset[str]
+    complete: frozenset[str]      # may say less than an entry inside them
+    process: frozenset[str]       # opaque words for what was done to the food
+    form_or_unit: frozenset[str]
+    meat: frozenset[str]
+    dish_neutral: frozenset[str]
     precaution_markers: tuple[str, ...]
     free_from: Mapping[str, tuple[str, ...]]
     vegan_claim_allergens: tuple[str, ...]
@@ -230,8 +235,12 @@ def _build_allergens(mod) -> AllergenRuleset:
     for phrase in mod.KNOWN_FREE:
         phrases.setdefault(phrase, ())
 
-    for phrase in mod.OPAQUE_TERMS:
+    for phrase in (*mod.OPAQUE_TERMS, *mod.PROCESS_WORDS):
         phrases.setdefault(phrase, ())
+
+    for phrase in mod.COMPLETE_TERMS:
+        if phrase not in phrases:
+            raise ValueError(f"COMPLETE_TERMS names {phrase!r}, which is not an entry")
 
     return AllergenRuleset(
         version=mod.VERSION,
@@ -241,7 +250,12 @@ def _build_allergens(mod) -> AllergenRuleset:
         major=frozenset(k for k, v in mod.ALLERGENS.items() if v[1]),
         implies=MappingProxyType({k: v[2] for k, v in mod.ALLERGENS.items()}),
         phrases=MappingProxyType(phrases),
-        opaque=frozenset(mod.OPAQUE_TERMS) | named,
+        opaque=frozenset((*mod.OPAQUE_TERMS, *mod.PROCESS_WORDS)) | named,
+        complete=frozenset((*mod.MATERIAL_PHRASES, *mod.COMPLETE_TERMS)),
+        process=frozenset(mod.PROCESS_WORDS),
+        form_or_unit=frozenset(mod.FORM_OR_UNIT_WORDS),
+        meat=frozenset(mod.MEAT),
+        dish_neutral=frozenset(mod.DISH_NEUTRAL),
         precaution_markers=tuple(mod.PRECAUTION_MARKERS),
         free_from=MappingProxyType(dict(mod.FREE_FROM_CLAIMS)),
         vegan_claim_allergens=tuple(mod.VEGAN_CLAIM_ALLERGENS),

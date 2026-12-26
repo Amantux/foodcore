@@ -77,7 +77,7 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "clam", "clams", "oyster", "oysters", "oyster sauce", "squid",
         "calamari", "octopus", "scallop", "scallops", "cockle", "cockles",
         "whelk", "abalone", "snail", "escargot", "winkle", "winkles",
-        "mollusk", "mollusks", "cuttlefish ink",
+        "mollusk", "mollusks", "cuttlefish ink", "xo sauce",
         *MARKET_NAMES["crustacean_shellfish"], *MARKET_NAMES["molluscs"],
     ),
     # Derived from slaughter — vegetarians avoid these as well as vegans.
@@ -166,7 +166,7 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "vitamin d3", "omega 3", "caesar dressing", "caesar salad dressing",
         "kimchi", "glycerin", "glycerine", "lecithin", "enzymes",
         "flavouring", "flavoring", "shortening", "margarine",
-        "worcestershire", "worcester sauce", "sauce", "dressing", "marinade",
+        "worcestershire", "worcester sauce", "xo sauce", "sauce", "dressing", "marinade",
     ),
 }
 
@@ -244,6 +244,7 @@ TERM_NOTES: dict[str, str] = {
     "margarine": "may contain whey, gelatin or fish-derived vitamins",
     "worcestershire": "classic recipes contain anchovy",
     "worcester sauce": "classic recipes contain anchovy",
+    "xo sauce": "composition undeclared",
     "sauce": "composition undeclared",
     "dressing": "composition undeclared",
     "marinade": "composition undeclared",

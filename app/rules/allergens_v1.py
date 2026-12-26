@@ -4,7 +4,7 @@ Everything here is a lookup table. The matcher in ``app/allergens.py`` contains
 no allergen names and no food names; adding an alias is a one-line change to
 this file and bumps ``VERSION``, which every piece of evidence records.
 
-Four things make this data safe rather than merely long:
+Six things make this data safe rather than merely long:
 
 1. **Longest phrase wins, and a matched phrase consumes its tokens.** That is
    how the material-boundary rule of ``docs/adr/0001`` is enforced without a
@@ -26,6 +26,14 @@ Four things make this data safe rather than merely long:
    composition we do not have ("sauce", "seasoning blend"). They force
    ``unknown`` rather than letting a recognised head word imply we screened the
    whole product.
+
+5. **A longer entry never says less than a shorter one inside it.** It inherits
+   their allergens and their `unknown`, so "fresh pasta" keeps the wheat of
+   "pasta". The exceptions are :data:`MATERIAL_PHRASES` and
+   :data:`COMPLETE_TERMS`, where the shorter word is only part of the name.
+6. **A word for coating, filling or assembling is not ignorable.**
+   :data:`PROCESS_WORDS` make a line `unknown` for whatever it does not name:
+   "fried" may be floured, and we were not told.
 
 Coconut is listed under tree nuts deliberately: the FDA's labelling guidance
 counts it as one even though allergists frequently do not. Following the
@@ -87,22 +95,23 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "milk chocolate", "white chocolate", "clotted cream", "sour cream",
             "double cream", "heavy cream", "single cream", "whipping cream",
             "creme patissiere", "bechamel", "mornay sauce",
-            "fromage frais", "salad cream", "custard cream", "custard creams",
-            "lemon curd", "yorkshire pudding", "yorkshire puddings",
+            "fromage frais", "yorkshire pudding",
             "half and half", "half & half", "hollandaise", "nutella", "frangipane", "brioche",
+            "pesto", "peanut butter cup",
             "caesar dressing", "caesar salad dressing",
         ),
     },
     "egg": {
         "canonical": ("egg", "eggs"),
-        "alias": ("egg white", "egg whites", "egg yolk", "egg yolks", "egg powder"),
+        "alias": ("chicken egg", "duck egg", "goose egg",
+                  "egg white", "egg whites", "egg yolk", "egg yolks", "egg powder"),
         "derivative": (
             "albumen", "albumin", "ovalbumin", "globulin", "lysozyme",
             "mayonnaise", "mayo", "aioli", "meringue", "hollandaise",
             "egg wash", "dried egg", "egg noodles", "frittata",
-            "salad cream", "lemon curd", "yorkshire pudding", "yorkshire puddings",
+            "salad cream", "lemon curd", "yorkshire pudding",
             "creme anglaise", "creme patissiere", "frangipane", "macaroon",
-            "amaretti", "nougat", "banana bread", "egg fried rice", "brioche",
+            "amaretti", "nougat", "banana bread", "brioche",
             "caesar dressing", "caesar salad dressing",
         ),
     },
@@ -111,15 +120,15 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
         "alias": (
             "anchovy", "anchovies", "sardine", "sardines", "salmon", "tuna",
             "cod", "haddock", "mackerel", "trout", "sea bass", "pollock",
-            "tilapia", "halibut", "sole", "snapper", "hake", "herring",
+            "tilapia", "halibut", "sole", "lemon sole", "snapper", "hake", "herring",
             "kipper", "whitebait", "monkfish", "plaice", "eel",
         ),
         "derivative": (
             "fish sauce", "nam pla", "nuoc mam", "worcestershire sauce",
             "caviar", "roe", "bottarga", "bonito", "katsuobushi", "dashi",
             "isinglass", "fish stock", "garum", "colatura", "surimi",
-            "crab stick", "crab sticks", "crabstick", "crabsticks",
-            "gentleman's relish", "worcester sauce", "fish sticks",
+            "crab stick", "crab sticks", "crabstick",
+            "gentleman's relish", "worcester sauce",
         ),
     },
     "crustacean_shellfish": {
@@ -129,7 +138,8 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "crab", "lobster", "langoustine", "langoustines", "crayfish",
             "crawfish", "krill", "scampi",
         ),
-        "derivative": ("shrimp paste", "belacan", "crab paste", "lobster bisque", "crab meat"),
+        "derivative": ("shrimp paste", "belacan", "crab paste", "lobster bisque", "crab meat",
+                       "xo sauce"),
     },
     "molluscs": {
         "canonical": ("mollusc", "molluscs", "mollusk", "mollusks"),
@@ -138,7 +148,7 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "squid", "calamari", "octopus", "scallop", "scallops", "cockle",
             "cockles", "whelk", "winkle", "abalone", "snail", "escargot",
         ),
-        "derivative": ("oyster sauce", "squid ink", "cuttlefish ink"),
+        "derivative": ("oyster sauce", "squid ink", "cuttlefish ink", "xo sauce"),
     },
     "tree_nuts": {
         "canonical": ("tree nut", "tree nuts", "nut", "nuts"),
@@ -147,14 +157,15 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "walnuts", "pecan", "pecans", "pistachio", "pistachios", "cashew",
             "cashews", "macadamia", "macadamias", "brazil nut", "brazil nuts",
             "pine nut", "pine nuts", "pignoli", "chestnut", "chestnuts",
-            "mixed nuts",
+            "mixed nuts", "cashew nut", "macadamia nut", "pecan nut",
+            "pistachio nut",
         ),
         "derivative": (
             "marzipan", "frangipane", "praline", "nougat", "gianduja",
             "nutella", "amaretti", "amaretto", "almond extract", "almond essence",
             "almond flour", "almond meal", "ground almonds", "flaked almonds",
             "nut butter", "pesto", "baklava", "nut oil", "walnut oil",
-            "hazelnut oil", "almond oil", "macaroon", "ginger nuts",
+            "hazelnut oil", "almond oil", "macaroon",
             # Regulatory inclusion, not a botanical one — see the module
             # docstring. Over-restricting is the safe direction.
             "coconut", "desiccated coconut", "coconut flakes",
@@ -188,13 +199,13 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "pitta", "naan", "brioche", "ciabatta", "focaccia", "baguette",
             "pretzel", "pretzels", "roux", "pie crust", "digestive biscuits",
             "yufka", "udon", "soy sauce", "teriyaki sauce", "hoisin sauce",
-            "egg noodles", "custard cream", "custard creams", "scone", "scones",
-            "crumpet", "crumpets", "teacake", "teacakes", "hot cross bun",
-            "hot cross buns", "malt loaf", "yorkshire pudding",
-            "yorkshire puddings", "burger bun", "burger buns", "fish sticks",
-            "garlic bread", "corn bread", "bechamel", "mornay sauce", "creme patissiere", "baklava",
-            "banana bread", "ginger nuts", "shoyu", "ponzu", "tempura",
-            "gnocchi",
+            "egg noodles", "custard cream", "scone",
+            "crumpet", "teacake", "hot cross bun",
+            "malt loaf", "yorkshire pudding",
+            "fish sticks",
+            "bechamel", "mornay sauce", "creme patissiere", "baklava",
+            "ginger nuts", "shoyu", "ponzu", "tempura",
+            "gnocchi", "burger bun", "chicken fried steak", "mini cheddars",
         ),
     },
     "soybeans": {
@@ -248,13 +259,25 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("black pudding", "often bound with oatmeal, barley or rusk"),
         ("scampi", "usually sold breaded"),
         ("fried chicken", "usually floured or battered"),
+        ("fried fish", "often floured or battered"),
+        ("fried cod", "often floured or battered"),
+        ("fried haddock", "often floured or battered"),
+        ("fried plaice", "often floured or battered"),
+        ("fried shrimp", "often floured or battered"),
+        ("fried prawns", "often floured or battered"),
+        ("fried calamari", "often floured or battered"),
+        ("fried squid", "often floured or battered"),
+        ("fried onions", "often floured or battered"),
+        ("fried mozzarella", "often floured or battered"),
+        ("mozzarella sticks", "usually breaded"),
+        ("cheese sticks", "often breaded, or made of pastry"),
+        ("cauliflower cheese", "the sauce is usually thickened with flour"),
+        ("fried rice", "usually seasoned with soy sauce"),
+        ("miso", "some miso is made with barley or wheat"),
         ("oyster sauce", "usually thickened with wheat flour or made with soy sauce"),
         ("satay", "the sauce is usually made with soy sauce"),
-        ("satay sauce", "usually made with soy sauce"),
-        ("egg fried rice", "usually seasoned with soy sauce"),
         ("furikake", "often seasoned with soy sauce"),
         ("falafel", "often bound with wheat flour"),
-        ("rye bread", "often made with some wheat flour"),
         ("lobster bisque", "often thickened with flour"),
         ("surimi", "usually bound with wheat starch"),
         ("crab stick", "usually bound with wheat starch"),
@@ -262,8 +285,7 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "gluten": (
         ("oats", "oats are gluten-free botanically but routinely cross-contacted"),
-        ("miso", "some miso is made with barley"),
-        ("miso paste", "some miso is made with barley"),
+        ("pickled onions", "often in barley malt vinegar"),
         ("worcestershire sauce", "the British recipe uses barley malt vinegar"),
         ("worcester sauce", "the British recipe uses barley malt vinegar"),
         ("oat milk", "made from oats; cross-contact risk unless certified"),
@@ -271,19 +293,15 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("porridge oats", "cross-contact risk unless certified"),
         ("rolled oats", "cross-contact risk unless certified"),
         ("noodles", "noodles may be wheat, rice or buckwheat"),
-        ("black pudding", "often bound with oatmeal, barley or rusk"),
     ),
     "soybeans": (
         ("lecithin", "lecithin is most commonly soy-derived"),
         ("chocolate", "usually made with soy lecithin"),
-        ("dark chocolate", "usually made with soy lecithin"),
-        ("milk chocolate", "usually made with soy lecithin"),
-        ("white chocolate", "usually made with soy lecithin"),
-        ("chocolate chips", "usually made with soy lecithin"),
         ("oyster sauce", "often made with soy sauce"),
         ("satay", "the sauce is usually made with soy sauce"),
-        ("satay sauce", "usually made with soy sauce"),
-        ("egg fried rice", "usually seasoned with soy sauce"),
+        ("fried rice", "usually seasoned with soy sauce"),
+        ("rice cracker", "often glazed with soy sauce"),
+        ("xo sauce", "often made with soy sauce"),
         ("furikake", "often seasoned with soy sauce"),
         ("surimi", "often contains soy protein"),
         ("crab stick", "often contains soy protein"),
@@ -299,14 +317,12 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("chocolate chips", "commonly made on milk-shared lines"),
         ("caramel", "caramel is usually but not always dairy-based"),
         ("nougat", "many recipes include milk powder"),
-        ("pesto", "most jarred pesto contains hard cheese"),
+        ("chicken fried steak", "often dipped in milk"),
         ("roux", "usually made with butter"),
         ("garlic bread", "usually made with butter"),
         ("corn bread", "usually made with milk or buttermilk"),
         ("naan", "usually enriched with yoghurt or ghee"),
         ("pastry", "often made with butter"),
-        ("puff pastry", "often made with butter"),
-        ("shortcrust pastry", "often made with butter"),
         ("pie crust", "often made with butter"),
         ("biscuit", "often made with butter or milk"),
         ("ginger nuts", "often made with butter or whey"),
@@ -322,11 +338,13 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
     "tree_nuts": (
         ("pesto", "most pesto contains pine nuts"),
         ("praline", "usually hazelnut or almond"),
+        ("butter chicken", "often thickened with cashews"),
         ("granola", "granola commonly contains nuts"),
         ("muesli", "muesli commonly contains nuts"),
     ),
     "fish": (
         ("furikake", "usually contains dried bonito"),
+        ("xo sauce", "often contains dried fish"),
         ("seafood", "may be fish, crustaceans or molluscs"),
         ("ponzu", "usually made with bonito stock"),
         ("caesar dressing", "classic Caesar dressing contains anchovy"),
@@ -336,17 +354,15 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
     "crustacean_shellfish": (
         ("surimi", "surimi is fish, but is routinely crab-flavoured and co-processed"),
         ("seafood", "may be fish, crustaceans or molluscs"),
-        ("seafood stick", "made from fish, usually with crab extract"),
         ("crab stick", "made from fish, usually with crab extract"),
-        ("crab sticks", "made from fish, usually with crab extract"),
         ("crabstick", "made from fish, usually with crab extract"),
-        ("crabsticks", "made from fish, usually with crab extract"),
         ("kimchi", "many kimchi recipes include salted shrimp"),
-        ("xo sauce", "contains dried shrimp"),
     ),
     "egg": (
         ("pasta", "fresh pasta is usually egg-based; dried pasta usually is not"),
-        ("fresh pasta", "usually egg-based"),
+        ("tagliatelle", "often made with egg"),
+        ("fried rice", "usually made with egg"),
+        ("chicken fried steak", "usually dipped in egg"),
         ("corn bread", "usually made with egg"),
         ("custard", "usually egg-based, though custard powder is not"),
         ("ice cream", "often made with an egg custard"),
@@ -366,17 +382,13 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("seafood", "may be fish, crustaceans or molluscs"),
     ),
     "peanuts": (
-        ("mixed nuts", "usually include peanuts"),
-        ("nut butter", "often made with peanuts"),
+        ("nut", "mixed and unnamed nuts often include peanuts"),
     ),
     "sulfites": (
         ("bottled lemon juice", "commonly preserved with sulfites"),
         ("pickled onions", "commonly preserved with sulfites"),
         ("dried mango", "commonly treated with sulphur dioxide"),
         ("molasses", "some molasses is treated with sulphur dioxide"),
-        ("wine vinegar", "made from wine, which almost always contains sulfites"),
-        ("white wine vinegar", "made from wine, which almost always contains sulfites"),
-        ("red wine vinegar", "made from wine, which almost always contains sulfites"),
         ("wine", "wine almost always contains added or natural sulfites"),
         ("white wine", "sulfites are near-universal"),
         ("red wine", "sulfites are near-universal"),
@@ -407,15 +419,16 @@ MATERIAL_PHRASES: dict[str, tuple[tuple[str, str], ...]] = {
     "coconut yogurt": (("tree_nuts", "contains"),),
     "soy milk": (("soybeans", "contains"),),
     "soya milk": (("soybeans", "contains"),),
-    "oat milk": (("gluten", "may_contain"),),
+    "oat milk": (("wheat", "may_contain"), ("gluten", "may_contain")),
     "rice milk": (),
     "hemp milk": (),
     "flax milk": (),
     "pea milk": (),
     "potato milk": (),
     "tiger nut milk": (),
-    "nut milk": (("tree_nuts", "contains"),),
-    "plant milk": (),
+    "nut milk": (("tree_nuts", "contains"), ("peanuts", "may_contain")),
+    "plant milk": (("soybeans", "may_contain"), ("tree_nuts", "may_contain"),
+                   ("gluten", "may_contain")),
     # butters that are not butter
     "peanut butter": (("peanuts", "contains"),),
     "almond butter": (("tree_nuts", "contains"),),
@@ -446,7 +459,7 @@ MATERIAL_PHRASES: dict[str, tuple[tuple[str, str], ...]] = {
     "almond flour": (("tree_nuts", "contains"),),
     "coconut flour": (("tree_nuts", "contains"),),
     "soy flour": (("soybeans", "contains"),),
-    "oat flour": (("gluten", "may_contain"),),
+    "oat flour": (("wheat", "may_contain"), ("gluten", "may_contain")),
     # things that merely sound like an allergen
     "egg plant": (),
     "eggplant": (),
@@ -475,6 +488,18 @@ MATERIAL_PHRASES: dict[str, tuple[tuple[str, str], ...]] = {
     "corn tortilla": (),
     "corn tortillas": (),
 }
+
+# Entries that may say less than a shorter entry inside them, as every
+# MATERIAL_PHRASES entry may: the shorter word is part of the name ("butter
+# beans"), or the whole product is reviewed ("soy sauce").
+COMPLETE_TERMS: tuple[str, ...] = (
+    "barley flour", "bean curd", "beer nuts", "butter beans", "cider vinegar",
+    "icing sugar", "nut butter", "peanut flour",
+    "soya flour", "plant based butter", "plant butter", "vegan butter",
+    "vegan cheese", "monkey nut", "soy sauce", "fish sauce", "sea bass",
+    "crab stick", "tree nut", "brazil nut", "pine nut", "cashew nut",
+    "macadamia nut", "pecan nut", "pistachio nut", "hazel nut", "cob nut",
+)
 
 # --- declared free-from claims ----------------------------------------------
 # "<claim> free" in an ingredient's own text is a DECLARED claim. We respect it
@@ -542,6 +567,21 @@ OPAQUE_TERMS: tuple[str, ...] = (
     "gnocchi", "seafood", "fried chicken",
 )
 
+# Words that say something was done to the food or put round it, without saying
+# with what. Alone, or inside an entry that is not a complete one, they leave
+# every allergen not named `unknown`.
+PROCESS_WORDS: tuple[str, ...] = (
+    "fried", "battered", "breaded", "crumbed", "coated", "crispy", "stuffed",
+    "filled", "filling", "topping", "glazed", "marinated", "pickled", "nuggets",
+    "fingers", "bites", "balls", "bar", "roll", "pie", "bake", "dip", "style",
+    "flavoured", "flavored",
+)
+
+# The same when they are the food ("mozzarella sticks", "peanut butter cups"),
+# and only an amount when they measure it ("2 sticks butter", "1 cup rice").
+# "Cinnamon stick" is in KNOWN_FREE.
+FORM_OR_UNIT_WORDS: tuple[str, ...] = ("stick", "cup")
+
 # Market names of single foods, by the allergen they are. Each is `contains`
 # for that one, and like the opaque terms stays `unknown` for every other: these
 # are sold smoked, tinned in sauce or breaded as often as plain, and nobody has
@@ -571,10 +611,30 @@ MARKET_NAMES: dict[str, tuple[str, ...]] = {
         "cuttlefish", "conch", "limpet", "periwinkle", "geoduck", "queenie",
     ),
     "tree_nuts": (
-        "cobnut", "pine kernel", "pinoli", "pinon", "brazilnut", "beechnut",
+        "cobnut", "cob nut", "hazel nut", "pine kernel", "pinoli", "pinon", "brazilnut", "beechnut",
         "hickorynut", "pilinut",
     ),
 }
+
+# Meat and poultry. Also KNOWN_FREE, but not beside another food: see DISH_NEUTRAL.
+MEAT: tuple[str, ...] = (
+    "chicken", "chicken breast", "chicken breasts", "chicken thigh",
+    "chicken thighs", "chicken wings", "whole chicken", "beef", "beef mince",
+    "minced beef", "ground beef", "steak", "braising steak", "brisket",
+    "pork", "pork belly", "pork chop", "pork chops", "pork mince", "bacon",
+    "pancetta", "ham", "gammon", "lamb", "lamb mince", "leg of lamb", "mutton",
+    "turkey", "turkey mince", "duck", "duck breast", "goose", "venison",
+    "rabbit", "chorizo", "prosciutto", "guanciale", "ox cheek", "oxtail",
+    "liver", "kidney", "mince",
+)
+
+# Meat or fish named with another food is a dish ("lemon chicken", "beef and
+# broccoli"), and a dish has a sauce or coating nobody mentioned. These do not
+# make one: what plain meat or fish is packed or cooked in.
+DISH_NEUTRAL: tuple[str, ...] = (
+    "water", "cold water", "salt", "sea salt", "table salt", "olive oil",
+    "extra virgin olive oil", "sunflower oil", "rapeseed oil", "canola oil",
+)
 
 # Recognised and carrying no allergen we know of. Needed so that a plain,
 # fully-recognised recipe can reach `no_known_ingredient_identified` instead of
@@ -606,15 +666,7 @@ KNOWN_FREE: tuple[str, ...] = (
     "watermelon", "melon", "kiwi", "pomegranate", "fig", "figs", "date",
     "dates", "raisin", "raisins", "sultana", "sultanas", "currants",
     "cranberry", "cranberries", "rhubarb",
-    # meat and poultry
-    "chicken", "chicken breast", "chicken breasts", "chicken thigh",
-    "chicken thighs", "chicken wings", "whole chicken", "beef", "beef mince",
-    "minced beef", "ground beef", "steak", "braising steak", "brisket",
-    "pork", "pork belly", "pork chop", "pork chops", "pork mince", "bacon",
-    "pancetta", "ham", "gammon", "lamb", "lamb mince", "leg of lamb", "mutton",
-    "turkey", "turkey mince", "duck", "duck breast", "goose", "venison",
-    "rabbit", "chorizo", "prosciutto", "guanciale", "ox cheek", "oxtail",
-    "liver", "kidney", "mince",
+    *MEAT,
     # grains, pulses, seeds
     "rice", "white rice", "brown rice", "basmati rice", "jasmine rice",
     "arborio rice", "risotto rice", "wild rice", "lentil", "lentils",
@@ -636,6 +688,8 @@ KNOWN_FREE: tuple[str, ...] = (
     "icing sugar", "honey", "maple syrup", "golden syrup", "treacle",
     "molasses", "agave syrup", "baking soda", "bicarbonate of soda",
     "yeast", "dried yeast", "cocoa", "cocoa powder", "cacao",
+    "beef tomato", "beef tomatoes",
+    "cinnamon stick", "celery stick", "carrot stick", "cucumber stick",
     "water", "cold water", "boiling water", "ice", "vinegar",
     "white wine vinegar", "red wine vinegar", "cider vinegar",
     "apple cider vinegar", "tea", "green tea", "coffee", "espresso",
