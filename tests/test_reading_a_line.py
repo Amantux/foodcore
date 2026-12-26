@@ -195,7 +195,7 @@ def test_a_harmless_word_hides_no_allergen(text, allergen):
     "turkey with trimmings", "turkey and trimmings", "turkey, the trimmings", "turkey & trimmings",
     "chicken + trimmings", "turkey/trimmings", "turkey, trimmings", "turkey plus trimmings",
     "salmon, trimmings", "salmon and trimmings", "cod and scraps", "dry mango", "dry mangoes",
-    "dry mango slices", "mango, dry", "dry sliced mango", "mango, dried", "lightly battered cod",
+    "dry mango slices", "mango, dry", "mango, dry, rice", "turkey trimmings", "dry sliced mango", "mango, dried", "lightly battered cod",
     "lightly breaded chicken", "lightly floured onion", "tuna packed in broth", "dry mix",
     "greasing spray", "packed lunch", "rough puff", "batter for frying"])
 def test_a_harmless_word_in_a_product_name_clears_nothing(text):
