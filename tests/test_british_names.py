@@ -243,7 +243,7 @@ def test_a_british_name_carries_its_allergen(text, allergen, state):
     ("scones", "milk"), ("crumpets", "egg"), ("teacakes", "sulfites"),
     ("hot cross buns", "tree_nuts"), ("malt loaf", "egg"), ("salad cream", "soybeans"),
     ("fromage frais", "egg"), ("black pudding", "milk"), ("hummous", "peanuts"),
-    ("crabsticks", "egg"), ("yorkshire pudding", "soybeans"),
+    ("crabsticks", "sulfites"), ("yorkshire pudding", "soybeans"),
 ])
 def test_naming_one_allergen_does_not_clear_the_others(text, allergen):
     """Mutation-checked: a baked or mixed food stays `unknown` for the rest, as
@@ -265,3 +265,85 @@ def test_every_fish_and_shellfish_term_is_barred_from_a_vegetarian_diet(group):
     "self-raising flour", "wholemeal flour", "porridge oats", "treacle"])
 def test_keto_flags_the_british_name_like_the_american_one(text):
     assert screen_diets([text], ("keto",)).verdicts[0].state.value == "uncertain"
+
+
+@pytest.mark.parametrize("group", sorted(allergens_v1.MARKET_NAMES))
+def test_a_market_name_is_its_allergen_and_nothing_else_is_cleared(group):
+    """Mutation-checked: turbot is a fish, and nobody has reviewed the rest."""
+    for name in allergens_v1.MARKET_NAMES[group]:
+        for verdict in screen([name], ALL).verdicts:
+            state = verdict.state.value
+            if verdict.allergen == group:
+                assert state == "contains", name
+            else:
+                assert state in ("unknown", "may_contain"), (name, verdict.allergen)
+        if group != "tree_nuts":
+            for verdict in screen_diets([name], ("vegan", "vegetarian")).verdicts:
+                assert verdict.state.value == "incompatible", (name, verdict.diet)
+
+
+def test_a_plain_fish_is_not_called_a_composite():
+    # Why it is unknown reaches the user, and a turbot has no ingredient list.
+    [note] = {e.note for e in screen(["turbot"], ALL).verdict("milk").evidence}
+    assert "composite" not in note and "turbot" in note
+
+
+@pytest.mark.parametrize("text, allergen, state", [
+    ("half and half", "milk", "contains"),
+    ("bechamel", "wheat", "contains"),
+    ("brioche", "milk", "contains"),
+    ("brioche", "egg", "contains"),
+    ("hollandaise", "milk", "contains"),
+    ("nutella", "milk", "contains"),
+    ("nutella", "soybeans", "contains"),
+    ("frangipane", "egg", "contains"),
+    ("macaroons", "egg", "contains"),
+    ("nougat", "egg", "contains"),
+    ("creme patissiere", "wheat", "contains"),
+    ("baklava", "wheat", "contains"),
+    ("burger buns", "wheat", "contains"),
+    ("caesar dressing", "egg", "contains"),
+    ("fried chicken", "wheat", "may_contain"),
+    ("surimi", "wheat", "may_contain"),
+    ("surimi", "egg", "may_contain"),
+    ("satay sauce", "soybeans", "may_contain"),
+    ("oyster sauce", "wheat", "may_contain"),
+    ("miso", "gluten", "may_contain"),
+    ("naan", "milk", "may_contain"),
+    ("roux", "milk", "may_contain"),
+    ("marzipan", "egg", "may_contain"),
+    ("custard", "egg", "may_contain"),
+    ("mixed nuts", "peanuts", "may_contain"),
+    ("dark chocolate", "soybeans", "may_contain"),
+    ("seafood", "crustacean_shellfish", "may_contain"),
+    # the longer names must not lose the wheat that "bread" gave them
+    ("garlic bread", "wheat", "contains"),
+    ("corn bread", "wheat", "contains"),
+])
+def test_an_allergen_the_name_does_not_say(text, allergen, state):
+    assert screen([text], ALL).verdict(allergen).state.value == state
+
+
+@pytest.mark.parametrize("text, row", [
+    ("ham roll", "Ham and cheese loaf or roll"),
+    ("pulled pork", "Pulled pork in barbecue sauce"),
+    ("salad egg", "Potato salad with egg"),
+    ("meatloaf", "Vegetarian meatloaf or patties"),
+    ("bacon bits", "Bacon bits, meatless"),
+    ("cherry yogurt", "SILK Black Cherry soy yogurt"),
+    ("vermicelli", "Vermicelli, made from soy"),
+    ("chocolate spread", "Chocolate-flavored hazelnut spread"),
+])
+def test_a_row_with_a_food_nobody_named_is_only_offered(shipped_dataset, text, row):
+    """Mutation-checked: each was a confident match."""
+    match = shipped_dataset.resolve_food(text)
+    assert not match.confident and row in _names(f for f, _ in match.candidates)
+
+
+@pytest.mark.parametrize("text", [
+    "ham and cheese loaf", "ham cheese roll", "pulled pork in barbecue sauce",
+    "vegetarian meatloaf", "silk black cherry yogurt", "vermicelli made from soy",
+    "tamari", "potato salad with egg", "incaparina",
+])
+def test_naming_the_second_food_still_matches(shipped_dataset, text):
+    assert shipped_dataset.resolve_food(text).confident

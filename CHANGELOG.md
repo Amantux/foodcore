@@ -29,6 +29,11 @@ store by key.
   tomatoes, chicken breast, ground beef, salmon, apples, baked beans, chickpeas.
 - **"Beef bacon" is no longer "Bacon and beef sticks".** It offers beef breakfast
   strips.
+- **A row containing a food you did not name is offered, not confident.** "Ham
+  roll" matched "Ham and cheese loaf or roll", "vermicelli" the soy noodle,
+  "cherry yogurt" a soy yogurt, "chocolate spread" the hazelnut one, and
+  "meatloaf" and "bacon bits" the meatless ones. "Pulled pork" (USDA's is in
+  barbecue sauce), "yellow rice" and "granola bar" stop being confident too.
 - **Rolled and porridge oats, crisps, sultanas and treacle** have a usual meaning
   only: offered, not confident, and `convert_text` uses it.
 - **A plant milk, cream, butter, cheese or yogurt is never offered a dairy food.**
@@ -48,6 +53,28 @@ Every change is stricter; no verdict got weaker.
   These were reported as nothing found.
 - **Now `may_contain`**: crustaceans in crab sticks, wheat in scampi. These were
   reported as nothing found.
+- **Common foods whose allergen is not in the name** were reported as nothing
+  found for it.
+  - Now `contains`: milk in half and half, hollandaise, brioche, nutella,
+    frangipane and Caesar dressing; egg in brioche, macaroons, amaretti, nougat,
+    frangipane, crème anglaise, crème pâtissière, banana bread and Caesar
+    dressing; wheat in béchamel, mornay sauce, crème pâtissière, baklava, burger
+    buns, fish sticks, ginger nuts, shoyu and ponzu; soy in nutella.
+  - Now `may_contain`: milk in roux, naan, pastry, pie crust, biscuits, garlic
+    bread, corn bread, banana bread, praline, gianduja, baklava, lasagne and
+    frittata; egg in custard, ice cream, marzipan, lasagne, corn bread and
+    surimi; wheat in fried chicken, surimi, satay, oyster sauce, falafel, rye
+    bread and egg fried rice; gluten in miso and Worcestershire sauce; soy in
+    chocolate, satay, oyster sauce, surimi and egg fried rice; peanuts in mixed
+    nuts and nut butter; sesame in hoisin sauce; sulfites in wine vinegar,
+    pickled onions, bottled lemon juice, dried mango and molasses.
+- **Fish, shellfish and nuts by their market names** now `contains` that one
+  allergen, were `unknown`, and stay `unknown` for the others: 89 names of fish
+  (pilchards, sprats, coley, whiting, turbot, skate, swordfish, bass and so on),
+  crabmeat, crawdads, cuttlefish, conch, periwinkles, limpets, cobnuts, pine
+  kernels, brazilnuts. They also count as fish or shellfish for diets.
+- **Seafood** may be fish, crustaceans or molluscs. **Tempura and gnocchi**
+  contain wheat; the rest of the recipe stays `unknown`.
 - **Were `unknown`, now named**: wheat in scones, crumpets, teacakes, hot cross
   buns and malt loaf; wheat, egg and milk in Yorkshire pudding; egg in salad
   cream; milk in fromage frais; sesame in hummous and humous; fish, and possibly
