@@ -26,7 +26,7 @@ than claiming a clearance they cannot support.
 """
 from __future__ import annotations
 
-VERSION = "dietary/2026.10.1"
+VERSION = "dietary/2026.12.1"
 LICENSE = "CC0-1.0"
 # When this rule data was last reviewed against its sources. Recorded on every
 # piece of evidence as the provenance `retrieved` field.
@@ -34,7 +34,7 @@ RETRIEVED = "2026-10-16"
 #: `source` is the closed provider vocabulary (provenance.SOURCES). These
 #: rules are authored by foodcore itself — the spec's "internally authored
 #: reference rules" tier — so the provider is `internal` and the module
-#: identity is already carried by VERSION (e.g. "allergens/2026.10.1"),
+#: identity is already carried by VERSION (e.g. "allergens/2026.12.1"),
 #: which reaches Provenance.version, while Provenance.source_id holds the
 #: individual rule id — so the pair stays fully traceable without a
 #: third field repeating the module name.
@@ -61,7 +61,9 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "halibut", "sole", "snapper", "hake", "herring", "kipper", "whitebait",
         "monkfish", "plaice", "eel", "fish sauce", "nam pla", "fish stock",
         "worcestershire sauce", "caviar", "roe", "bonito", "katsuobushi",
-        "dashi", "surimi", "crab stick", "crab sticks",
+        "dashi", "surimi", "crab stick", "crab sticks", "crabstick",
+        "crabsticks", "nuoc mam", "bottarga", "garum", "colatura",
+        "gentleman's relish",
     ),
     "shellfish": (
         "shellfish", "crustacean", "crustaceans", "shrimp", "shrimps", "prawn",
@@ -70,7 +72,8 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "shrimp paste", "belacan", "mollusc", "molluscs", "mussel", "mussels",
         "clam", "clams", "oyster", "oysters", "oyster sauce", "squid",
         "calamari", "octopus", "scallop", "scallops", "cockle", "cockles",
-        "whelk", "abalone", "snail", "escargot",
+        "whelk", "abalone", "snail", "escargot", "winkle", "winkles",
+        "mollusk", "mollusks", "cuttlefish ink",
     ),
     # Derived from slaughter — vegetarians avoid these as well as vegans.
     "animal_slaughter_derived": (
@@ -126,6 +129,7 @@ CLASS_TERMS: dict[str, tuple[str, ...]] = {
         "rolled oats", "cereal", "couscous", "quinoa", "polenta", "banana",
         "bananas", "date", "dates", "raisin", "raisins", "sultanas",
         "mango", "pineapple", "beer", "ale", "lager", "cider",
+        "self raising flour", "wholemeal flour", "porridge oats", "treacle",
     ),
     "alcohol": (
         "wine", "white wine", "red wine", "rose wine", "beer", "ale", "lager",

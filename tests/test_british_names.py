@@ -6,8 +6,11 @@ food is never dropped on the way.
 import pytest
 
 from foodcore import SourceRecord
+from foodcore.allergens import SensitivityProfile, screen
 from foodcore.convert import convert_text
 from foodcore.datasets import build_dataset, load_dataset
+from foodcore.dietary import screen_diets
+from foodcore.rules import allergens_v1
 from foodcore.rules.household_v1 import (
     HOUSEHOLD_FOODS,
     NAME_CHOICES,
@@ -192,3 +195,73 @@ def test_a_very_long_line_finds_nothing_and_does_not_raise(shipped_dataset):
     line = " ".join(f"w{i}" for i in range(1500))
     assert shipped_dataset.search_foods(line) == []
     assert not shipped_dataset.resolve_food(line).candidates
+
+
+# --- screening -------------------------------------------------------------
+
+ALL = SensitivityProfile(allergens=tuple(allergens_v1.ALLERGENS))
+
+
+@pytest.mark.parametrize("text, allergen, state", [
+    ("prawns", "crustacean_shellfish", "contains"),
+    ("king prawns", "crustacean_shellfish", "contains"),
+    ("soya milk", "soybeans", "contains"),
+    ("soya mince", "soybeans", "contains"),
+    ("semi-skimmed milk", "milk", "contains"),
+    ("skimmed milk", "milk", "contains"),
+    ("single cream", "milk", "contains"),
+    ("self-raising flour", "wheat", "contains"),
+    ("strong flour", "wheat", "contains"),
+    ("wholemeal flour", "gluten", "contains"),
+    ("digestive biscuits", "wheat", "contains"),
+    ("porridge oats", "gluten", "may_contain"),
+    ("monkey nuts", "peanuts", "contains"),
+    # added for this
+    ("egg noodles", "wheat", "contains"),
+    ("custard creams", "wheat", "contains"),
+    ("lemon curd", "egg", "contains"),
+    ("salad cream", "egg", "contains"),
+    ("salad cream", "milk", "contains"),
+    ("fromage frais", "milk", "contains"),
+    ("crab sticks", "crustacean_shellfish", "may_contain"),
+    ("crabsticks", "fish", "contains"),
+    ("scampi", "wheat", "may_contain"),
+    ("scones", "wheat", "contains"),
+    ("crumpets", "gluten", "contains"),
+    ("teacakes", "wheat", "contains"),
+    ("hot cross buns", "wheat", "contains"),
+    ("malt loaf", "wheat", "contains"),
+    ("yorkshire puddings", "egg", "contains"),
+    ("black pudding", "gluten", "may_contain"),
+    ("hummous", "sesame", "contains"),
+])
+def test_a_british_name_carries_its_allergen(text, allergen, state):
+    assert screen([text], ALL).verdict(allergen).state.value == state
+
+
+@pytest.mark.parametrize("text, allergen", [
+    ("scones", "milk"), ("crumpets", "egg"), ("teacakes", "sulfites"),
+    ("hot cross buns", "tree_nuts"), ("malt loaf", "egg"), ("salad cream", "soybeans"),
+    ("fromage frais", "egg"), ("black pudding", "milk"), ("hummous", "peanuts"),
+    ("crabsticks", "egg"), ("yorkshire pudding", "soybeans"),
+])
+def test_naming_one_allergen_does_not_clear_the_others(text, allergen):
+    """Mutation-checked: a baked or mixed food stays `unknown` for the rest, as
+    it was when the word was not recognised at all."""
+    assert screen([text], ALL).verdict(allergen).state.value == "unknown"
+
+
+@pytest.mark.parametrize("group", ["fish", "crustacean_shellfish", "molluscs"])
+def test_every_fish_and_shellfish_term_is_barred_from_a_vegetarian_diet(group):
+    """The two rule files list these separately. Mutation-checked: "winkles"
+    used to be a mollusc to one and nothing to the other."""
+    for terms in allergens_v1.TERMS[group].values():
+        for term in terms:
+            for verdict in screen_diets([term], ("vegan", "vegetarian")).verdicts:
+                assert verdict.state.value == "incompatible", (term, verdict.diet)
+
+
+@pytest.mark.parametrize("text", [
+    "self-raising flour", "wholemeal flour", "porridge oats", "treacle"])
+def test_keto_flags_the_british_name_like_the_american_one(text):
+    assert screen_diets([text], ("keto",)).verdicts[0].state.value == "uncertain"

@@ -34,7 +34,7 @@ says so, so a UI can explain it.
 """
 from __future__ import annotations
 
-VERSION = "allergens/2026.10.1"
+VERSION = "allergens/2026.12.1"
 LICENSE = "CC0-1.0"
 # When this rule data was last reviewed against its sources. Recorded on every
 # piece of evidence as the provenance `retrieved` field.
@@ -42,7 +42,7 @@ RETRIEVED = "2026-10-16"
 #: `source` is the closed provider vocabulary (provenance.SOURCES). These
 #: rules are authored by foodcore itself — the spec's "internally authored
 #: reference rules" tier — so the provider is `internal` and the module
-#: identity is already carried by VERSION (e.g. "allergens/2026.10.1"),
+#: identity is already carried by VERSION (e.g. "allergens/2026.12.1"),
 #: which reaches Provenance.version, while Provenance.source_id holds the
 #: individual rule id — so the pair stays fully traceable without a
 #: third field repeating the module name.
@@ -87,6 +87,8 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "milk chocolate", "white chocolate", "clotted cream", "sour cream",
             "double cream", "heavy cream", "single cream", "whipping cream",
             "creme patissiere", "bechamel", "mornay sauce",
+            "fromage frais", "salad cream", "custard cream", "custard creams",
+            "lemon curd", "yorkshire pudding", "yorkshire puddings",
         ),
     },
     "egg": {
@@ -96,6 +98,7 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "albumen", "albumin", "ovalbumin", "globulin", "lysozyme",
             "mayonnaise", "mayo", "aioli", "meringue", "hollandaise",
             "egg wash", "dried egg", "egg noodles", "frittata",
+            "salad cream", "lemon curd", "yorkshire pudding", "yorkshire puddings",
         ),
     },
     "fish": {
@@ -110,7 +113,8 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "fish sauce", "nam pla", "nuoc mam", "worcestershire sauce",
             "caviar", "roe", "bottarga", "bonito", "katsuobushi", "dashi",
             "isinglass", "fish stock", "garum", "colatura", "surimi",
-            "crab stick", "crab sticks", "gentleman's relish",
+            "crab stick", "crab sticks", "crabstick", "crabsticks",
+            "gentleman's relish",
         ),
     },
     "crustacean_shellfish": {
@@ -179,6 +183,10 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
             "pitta", "naan", "brioche", "ciabatta", "focaccia", "baguette",
             "pretzel", "pretzels", "roux", "pie crust", "digestive biscuits",
             "yufka", "udon", "soy sauce", "teriyaki sauce", "hoisin sauce",
+            "egg noodles", "custard cream", "custard creams", "scone", "scones",
+            "crumpet", "crumpets", "teacake", "teacakes", "hot cross bun",
+            "hot cross buns", "malt loaf", "yorkshire pudding",
+            "yorkshire puddings",
         ),
     },
     "soybeans": {
@@ -198,7 +206,7 @@ TERMS: dict[str, dict[str, tuple[str, ...]]] = {
         "derivative": (
             "tahini", "tahina", "tahin", "sesame oil", "toasted sesame oil",
             "halva", "halvah", "gomashio", "gomasio", "zaatar", "za atar",
-            "hummus", "houmous", "baba ganoush", "furikake", "sesame paste",
+            "hummus", "houmous", "hummous", "humous", "baba ganoush", "furikake", "sesame paste",
             "burger bun", "burger buns",
         ),
     },
@@ -229,6 +237,8 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("tamari", "tamari is usually but not always wheat-free"),
         ("baking powder", "some baking powders use wheat starch as the filler"),
         ("oats", "oats are routinely cross-contacted with wheat"),
+        ("black pudding", "often bound with oatmeal, barley or rusk"),
+        ("scampi", "usually sold breaded"),
     ),
     "gluten": (
         ("oats", "oats are gluten-free botanically but routinely cross-contacted"),
@@ -237,6 +247,7 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
         ("porridge oats", "cross-contact risk unless certified"),
         ("rolled oats", "cross-contact risk unless certified"),
         ("noodles", "noodles may be wheat, rice or buckwheat"),
+        ("black pudding", "often bound with oatmeal, barley or rusk"),
     ),
     "soybeans": (
         ("lecithin", "lecithin is most commonly soy-derived"),
@@ -266,6 +277,10 @@ MAY_CONTAIN_TERMS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "crustacean_shellfish": (
         ("surimi", "surimi is fish, but is routinely crab-flavoured and co-processed"),
+        ("crab stick", "made from fish, usually with crab extract"),
+        ("crab sticks", "made from fish, usually with crab extract"),
+        ("crabstick", "made from fish, usually with crab extract"),
+        ("crabsticks", "made from fish, usually with crab extract"),
         ("kimchi", "many kimchi recipes include salted shrimp"),
         ("xo sauce", "contains dried shrimp"),
     ),
@@ -436,6 +451,11 @@ OPAQUE_TERMS: tuple[str, ...] = (
     "meat substitute", "plant based mince", "veggie burger", "burger",
     "sausage", "sausages", "stock", "broth", "hot sauce", "bbq sauce",
     "barbecue sauce", "worcestershire", "liquid smoke", "bitters",
+    # Named above for what they do contain; the rest of the recipe is not known.
+    "fromage frais", "salad cream", "crabstick", "crabsticks", "scone",
+    "scones", "crumpet", "crumpets", "teacake", "teacakes", "hot cross bun",
+    "hot cross buns", "malt loaf", "yorkshire pudding", "yorkshire puddings",
+    "black pudding", "hummous", "humous",
 )
 
 # Recognised and carrying no allergen we know of. Needed so that a plain,
