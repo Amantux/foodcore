@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from .allergens_v1 import MARKET_NAMES
 
-VERSION = "dietary/2026.12.1"
+VERSION = "dietary/2026.12.2"
 LICENSE = "CC0-1.0"
 # When this rule data was last reviewed against its sources. Recorded on every
 # piece of evidence as the provenance `retrieved` field.

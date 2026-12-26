@@ -41,7 +41,9 @@ from .allergens import (
     explained,
     match_phrases,
     quoted,
+    read_across,
     tokenize,
+    tokens_apart,
 )
 from .provenance import Provenance, bounded_ref
 from .rules import DietaryRuleset, dietary_ruleset
@@ -333,6 +335,7 @@ def _provenance(ruleset: DietaryRuleset, rule_id: str, kind: str) -> Provenance:
 class _Scan:
     label: str
     hits: list[tuple[str, str]] = field(default_factory=list)  # (class, phrase)
+    unscreened: tuple[str, ...] = ()
 
 
 def _scan(
@@ -349,6 +352,11 @@ def _scan(
     for match in matches:
         for cls in match.value:  # type: ignore[attr-defined]
             scan.hits.append((cls, match.phrase))
+    across = read_across(ing.text, matches)
+    if across:
+        apart, _leftover = match_phrases(tokens_apart(ing.text), index, max_words)
+        if {c for m in apart for c in m.value} - {c for c, _ in scan.hits}:  # type: ignore[attr-defined]
+            scan.unscreened = (across,)
     scans = [scan]
     for component in ing.components:
         scans.extend(_scan(component, ruleset, path=label))
@@ -466,7 +474,7 @@ def screen_diets(
         # Lines we could not screen are `unknown` for every diet that got no
         # other evidence from them — the dietary mirror of the allergen rule.
         for scan in scans:
-            reasons = unscreened.get(scan.label, ())
+            reasons = dict.fromkeys((*unscreened.get(scan.label, ()), *scan.unscreened))
             if not reasons or scan.label in lines_with_conflict:
                 continue
             for reason in reasons:

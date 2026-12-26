@@ -42,7 +42,7 @@ says so, so a UI can explain it.
 """
 from __future__ import annotations
 
-VERSION = "allergens/2026.12.1"
+VERSION = "allergens/2026.12.2"
 LICENSE = "CC0-1.0"
 # When this rule data was last reviewed against its sources. Recorded on every
 # piece of evidence as the provenance `retrieved` field.

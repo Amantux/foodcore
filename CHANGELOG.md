@@ -2,6 +2,19 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
+## 0.3.2 (unreleased)
+
+### Allergens and diets
+
+- **Safety: punctuation no longer joins two foods into one.** "1 cup rice, milk"
+  was read as rice milk and "butter, beans" as butter beans, so milk was reported
+  as nothing found. The same went for "coconut, oil", "chickpeas, flour" and any
+  listed name, with a comma, "&", "/", a bracket or a new line in it. USDA writes
+  one food that way too, so the line is now `unknown` for whatever is not named,
+  and says "may be one food or more than one". Names in the other order ("milk,
+  coconut") and notes after a name ("rice milk, unsweetened") keep their answers.
+  No verdict got weaker. **Screen stored recipes again** if a clear answer is kept.
+
 ## 0.3.1 (2026-12-26)
 
 British and other everyday names. No weight changes for a food you already

@@ -228,6 +228,22 @@ def tokenize(raw: str) -> tuple[str, ...]:
     return tuple(_singularize(w) for w in normalize_text(raw).split() if w)
 
 
+#: Stands in the tokens for punctuation that may part two foods. No rule phrase
+#: holds it, so nothing matches across it.
+BREAK = ","
+#: What may stand inside one food's name: spaces, quotes, and a tight hyphen.
+_WITHIN_RE = re.compile(r"""[^\S\r\n]*['"`\u00b4\u2018-\u201f*_\u00ae\u00a9]*[^\S\r\n]*|[-\u2010-\u2015]""")
+
+
+def _with_breaks(raw: str) -> str:
+    """:func:`normalize_text`, with a :data:`BREAK` where punctuation was."""
+    low = unicodedata.normalize("NFKD", raw or "").lower()
+    low = "".join(c for c in low if not unicodedata.combining(c))
+    return " ".join(_NONWORD_RE.sub(
+        lambda run: " " if _WITHIN_RE.fullmatch(run.group()) else f" {BREAK} ",
+        _GLUED_UNIT_RE.sub(" ", low)).split())
+
+
 @dataclass(frozen=True)
 class PhraseMatch:
     phrase: str  # the rule phrase as written in the rule data
@@ -281,6 +297,35 @@ def match_phrases(
             leftover.append(tokens[i])
             i += 1
     return tuple(matches), tuple(leftover)
+
+
+def read_across(text: str, matches: Sequence[PhraseMatch], start: int = 0) -> str:
+    """Why ``text`` may name more foods than ``matches`` say, or "".
+
+    "Rice, milk" matches "rice milk", and may as well be rice and milk. USDA
+    writes one food that way too ("chickpeas, flour"), so nothing here can tell
+    which: a caller reads the text again with its breaks and must not call the
+    line clear of what either reading holds. ``start`` is the first match's
+    offset in the tokens of the whole text.
+    """
+    at, breaks = 0, set()
+    for word in _with_breaks(text).split():
+        if word == BREAK:
+            breaks.add(at)
+        else:
+            at += 1
+    for match in matches:
+        first = start + match.start
+        # "Half & half" is written with its own.
+        if (breaks & set(range(first + 1, first + match.length))
+                and BREAK not in _with_breaks(match.phrase)):
+            return f"{match.phrase!r} may be one food or more than one"
+    return ""
+
+
+def tokens_apart(text: str) -> tuple[str, ...]:
+    """:func:`tokenize`, with a :data:`BREAK` where punctuation was."""
+    return tuple(_singularize(w) for w in _with_breaks(text).split())
 
 
 _INDEX_CACHE: dict[str, tuple[dict[tuple[str, ...], tuple[str, object]], int]] = {}
@@ -751,10 +796,9 @@ def _evidence(
     )
 
 
-def _split_precaution(text: str, markers: Sequence[str]) -> tuple[str, str]:
+def _split_precaution(normalized: str, markers: Sequence[str]) -> tuple[str, str]:
     """``(main, precautionary)`` — everything from the first marker onwards is
     a precautionary statement and can only ever yield ``may_contain``."""
-    normalized = normalize_text(text)
     cut = None
     for marker in markers:
         found = normalized.find(normalize_text(marker))
@@ -833,6 +877,23 @@ def _scan_ingredient(
 ) -> list[_Scan]:
     """One ``_Scan`` per screened line (a compound yields its components too)."""
     label = f"{path} → {ing.text}" if path else ing.text
+    scan, across = _scan_text(ing, ruleset, label)
+    if across:
+        apart, _ = _scan_text(ing, ruleset, label, apart=True)
+        if set(apart.matched) - set(scan.matched):
+            scan.unscreened.append(across)
+        scan.unscreened += [r for r in apart.unscreened if r not in scan.unscreened]
+    scans = [scan]
+    for component in ing.components:
+        scans.extend(_scan_ingredient(component, ruleset, path=label))
+    return scans
+
+
+def _scan_text(
+    ing: IngredientRef, ruleset: AllergenRuleset, label: str, apart: bool = False,
+) -> tuple[_Scan, str]:
+    """The line's own text, and why it may name more foods than were matched.
+    ``apart`` reads it as those foods: no entry matches across punctuation."""
     scan = _Scan(label=label)
     index, max_words = _index_for(ruleset)
 
@@ -842,13 +903,16 @@ def _scan_ingredient(
             kind=kind, state=state, note=note,
         ))
 
-    main, precaution = _split_precaution(ing.text, ruleset.precaution_markers)
+    main, precaution = _split_precaution(
+        _with_breaks(ing.text) if apart else normalize_text(ing.text),
+        ruleset.precaution_markers)
     main_tokens = tuple(_singularize(w) for w in main.split() if w)
     precaution_tokens = tuple(_singularize(w) for w in precaution.split() if w)
 
     claims = _free_from_claims(ing.text, main_tokens, ruleset)
 
     matches, leftover = match_phrases(main_tokens, index, max_words)
+    across = "" if apart else read_across(ing.text, matches)
     opaque_hit = ""
     heading = _heading(ing.text, main_tokens, matches, ruleset)
     for match in matches:
@@ -876,6 +940,8 @@ def _scan_ingredient(
     # Precautionary segment: matches here can only be `may_contain`.
     if precaution_tokens:
         prec_matches, _ = match_phrases(precaution_tokens, index, max_words)
+        if not apart:
+            across = across or read_across(ing.text, prec_matches, len(main_tokens))
         for match in prec_matches:
             scan.recognised.append(match.phrase)
             for hit in match.value.hits:  # type: ignore[attr-defined]
@@ -900,7 +966,7 @@ def _scan_ingredient(
     # did not recognise at all.
     unrecognised = tuple(
         t for t in leftover
-        if t not in ruleset.stop_words and not _NUMERIC_RE.match(t)
+        if t != BREAK and t not in ruleset.stop_words and not _NUMERIC_RE.match(t)
     )
     form = "" if ing.components else (
         _names_a_form(main_tokens, matches, ruleset)
@@ -940,10 +1006,7 @@ def _scan_ingredient(
                     downgraded.append(ev)
             scan.matched[allergen] = downgraded
 
-    scans = [scan]
-    for component in ing.components:
-        scans.extend(_scan_ingredient(component, ruleset, path=label))
-    return scans
+    return scan, across
 
 
 def _contributing(ruleset: AllergenRuleset, key: str) -> tuple[str, ...]:
