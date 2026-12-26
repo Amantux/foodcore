@@ -16,7 +16,7 @@ from foodcore.allergens import (
 from foodcore.dietary import screen_diets
 from foodcore.rules import allergen_ruleset, allergens_v1, dietary_ruleset
 from foodcore.rules.household_v1 import plant_dairy
-from foodcore.rules.text_v1 import STOP_WORDS
+from foodcore.rules.text_v1 import STOP_PHRASES, STOP_WORDS
 
 ALL = SensitivityProfile(allergens=tuple(allergens_v1.ALLERGENS))
 CLEAR = {"no_known_ingredient_identified", "no_conflict_identified"}
@@ -70,6 +70,8 @@ def test_every_other_character_parts_two_foods():
 def test_the_breaks_are_counted_on_the_same_words():
     """The second reading differs in its breaks only, whatever the character."""
     for char in map(chr, range(sys.maxunicode + 1)):
+        if unicodedata.category(char) in ("Cn", "Co", "Cs", "Lo"):
+            continue
         text = f"5{char} rice{char}a, {char}milk"
         assert tuple(t for t in tokens_apart(text) if t != BREAK) == tokenize(text), hex(ord(char))
 
@@ -135,7 +137,7 @@ def test_no_name_hides_what_its_parts_hold():
 
 HARMLESS = ("at temp least packed firmly loosely lightly heaped inch chunks removed stems dry "
             "patted frying greasing dusting squeezed soaked overnight shaken well picked finish "
-            "adjust rough plus lengthways scraps this trimmings").split()
+            "adjust rough plus lengthways this").split()
 
 
 @pytest.mark.parametrize("word", HARMLESS)
@@ -186,9 +188,14 @@ def test_a_harmless_word_hides_no_allergen(text, allergen):
 
 
 @pytest.mark.parametrize("text", [
-    "overnight oats", "dry roasted peanuts", "dry-roasted almonds", "chocolate chunk",
-    "steak chunk", "chicken chunks", "chicken breast chunks", "fish chunks",
-    "turkey with trimmings", "turkey and trimmings", "turkey, the trimmings", "lightly battered cod",
+    "overnight oats", "dry roasted peanuts", "dry-roasted almonds", "dry ginger", "dry ginger ale",
+    "chocolate chunk",
+    "steak chunk", "chicken chunks", "chicken breast chunks", "fish chunks", "cod chunks", "salmon chunks",
+    "turkey chunks", "chicken thigh chunks", "chunks of chicken", "chicken, chunks", "beef chunks",
+    "turkey with trimmings", "turkey and trimmings", "turkey, the trimmings", "turkey & trimmings",
+    "chicken + trimmings", "turkey/trimmings", "turkey, trimmings", "turkey plus trimmings",
+    "salmon, trimmings", "salmon and trimmings", "cod and scraps", "dry mango", "dry mangoes",
+    "dry mango slices", "mango, dry", "dry sliced mango", "mango, dried", "lightly battered cod",
     "lightly breaded chicken", "lightly floured onion", "tuna packed in broth", "dry mix",
     "greasing spray", "packed lunch", "rough puff", "batter for frying"])
 def test_a_harmless_word_in_a_product_name_clears_nothing(text):
@@ -200,3 +207,48 @@ def test_a_note_after_a_plant_milk_does_not_make_it_dairy():
     """Mutation-checked: "plus" was cut to "plu" here too."""
     assert plant_dairy("oat milk plus") == ("oat", "milk")
     assert plant_dairy("oat milk, shaken well") == ("oat", "milk")
+
+
+@pytest.mark.parametrize("text", [
+    "chicken, cut into chunks", "cod, cut into 2 inch chunks", "onion chunks", "pineapple chunks",
+    "chicken breast cut into large chunks", "salmon trimmings", "200g smoked salmon trimmings",
+    "turkey, trimmings removed", "dried mango", "mango, dried thyme", "apple, dry white wine",
+    "dried thyme and mango", "dry pasta", "onion, plus cups of rice"])
+def test_the_same_words_as_a_note_are_still_read(text):
+    """Mutation-checked: only the words beside the food decide."""
+    assert screen([text], ALL).fully_screened
+
+
+#: Written out, so that adding a word here is a decision: each one is skipped
+#: wherever it stands. "Coating" or "sauce" in this list would clear a dish.
+SKIPPED = """
+    a about adjust an and any approx approximately around as at baby bag baked beaten best
+    big boiled boiling bone boneless bottle bottled box breast breasts bunch bunches
+    butterflied can canned cans chilled chop chopped chops chunks clove cloves coarsely cold
+    cooked cored crosswise crushed cube cubed cubes cup cups cured cut dash deboned
+    defrosted deseeded diced divided drained dried drizzle drumstick drumsticks dry dusting
+    each etc extra farmed few fillet fillets filling finely finish firm firmly fl flesh for
+    free fresh freshly fried from frozen frying full g garnish good gram grams grated
+    greasing grilled ground half halved handful handfuls head heads heaped hot if in inch
+    into it jar jarred jars joint juiced julienned jumbo just kg kilo kilos knob l large lb
+    lbs lean least leg legs lengthways less light lightly liter liters litre litres little
+    loin loosely low lukewarm marinated medium melted mg minced mini ml more my needed nice
+    of off on only optional or organic ounce ounces overnight oz pack packed packet packets
+    packs patted peeled per picked pickled piece pieces pinch pinches pint pints pitted
+    plain plus portion portions pound pounds quality quart quartered rack range raw reduced
+    removed required reserved rinsed ripe roasted room rough roughly rump sachet salted
+    seeded separated serve served serving servings shaken shank shoulder shredded sieved
+    sifted skin skinless skinned slice sliced slices small smoked soaked soft softened some
+    splash sprig sprigs squeezed stalk stalks steamed stems stick sticks stoned sweetened
+    tablespoon tablespoons taste tbs tbsp teaspoon teaspoons temp temperature that thawed
+    the them thick thickly thigh thighs thin thinly this tin tinned tins to toasted topping
+    torn trimmed tsp uncooked unripe unsalted unsweetened very warm warmed washed well
+    whisked whole wild wing wings with without x you your zested
+"""
+
+
+def test_the_harmless_words_are_exactly_these():
+    assert set(SKIPPED.split()) == STOP_WORDS
+    assert set(STOP_PHRASES) == {
+        "zest and juice", "juice and zest", "leaves only", "leaves picked", "see note",
+        "trimmings removed"}

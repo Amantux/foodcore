@@ -319,6 +319,17 @@ def match_phrases(
     return tuple(matches), tuple(leftover)
 
 
+def _breaks(text: str) -> set[int]:
+    """The tokens of ``text`` that have a :data:`BREAK` before them."""
+    at, breaks = 0, set()
+    for word in _with_breaks(text).split():
+        if word == BREAK:
+            breaks.add(at)
+        else:
+            at += 1
+    return breaks
+
+
 def read_across(text: str, matches: Sequence[PhraseMatch], start: int = 0) -> str:
     """Why ``text`` may name more foods than ``matches`` say, or "".
 
@@ -328,12 +339,9 @@ def read_across(text: str, matches: Sequence[PhraseMatch], start: int = 0) -> st
     line clear of what either reading holds. ``start`` is the first match's
     offset in the tokens of the whole text.
     """
-    at, breaks = 0, set()
-    for word in _with_breaks(text).split():
-        if word == BREAK:
-            breaks.add(at)
-        else:
-            at += 1
+    if all(match.length == 1 for match in matches):
+        return ""
+    breaks = _breaks(text)
     for match in matches:
         first = start + match.start
         # "Half & half" is written with its own.
@@ -428,11 +436,14 @@ _AMOUNT_WORDS = frozenset({"a", "an", "half", "quarter", "third", "per", "one", 
 _FLESH = frozenset({"fish", "crustacean_shellfish", "molluscs"})
 
 
+def _is_flesh(match: PhraseMatch, ruleset: AllergenRuleset) -> bool:
+    return (match.phrase in ruleset.meat
+            or any(h.allergen in _FLESH for h in match.value.hits))  # type: ignore[attr-defined]
+
+
 def _names_a_dish(matches: Sequence[PhraseMatch], ruleset: AllergenRuleset) -> bool:
     """Meat or fish beside another food: "lemon chicken", "beef and broccoli"."""
-    flesh = [m.phrase in ruleset.meat
-             or any(h.allergen in _FLESH for h in m.value.hits)  # type: ignore[attr-defined]
-             for m in matches]
+    flesh = [_is_flesh(m, ruleset) for m in matches]
     return any(flesh) and any(not f and m.phrase not in ruleset.dish_neutral
                               for f, m in zip(flesh, matches))
 
@@ -449,6 +460,45 @@ def _names_a_form(tokens: Sequence[str], matches: Sequence[PhraseMatch],
             continue
         if before not in _folded(ruleset.stop_words) or i == len(tokens) - 1:
             return token
+    return ""
+
+
+def _changes_the_food(tokens: Sequence[str], matches: Sequence[PhraseMatch], breaks: set[int],
+                      index: Mapping, ruleset: AllergenRuleset) -> str:
+    """The harmless word that is not harmless beside this food, or "".
+
+    "Cod chunks" may be breaded, and cod "cut into chunks" is cod. "Dry mango" is
+    dried mango, which may hold more than mango does.
+    """
+    owner = {i: m for m in matches for i in range(m.start, m.start + m.length)}
+    skipped = _folded(ruleset.stop_words) | {BREAK}
+
+    def passed_over(i: int, step: int) -> tuple[int, set[str]]:
+        """The next token that is no harmless word, and the ones on the way."""
+        words = set()
+        i += step
+        while 0 <= i < len(tokens) and i not in owner and (
+                tokens[i] in skipped or _NUMERIC_RE.match(tokens[i])):
+            words.add(tokens[i])
+            i += step
+        return i, words
+
+    for i, token in enumerate(tokens):
+        if i in owner:
+            continue
+        if token == "chunk" and any(_is_flesh(m, ruleset) for m in matches):
+            if "into" not in passed_over(i, -1)[1]:
+                return token
+        if token in ("dry", "dried"):
+            # "Apple, dry white wine" says nothing about the apple.
+            beside = ([i + 1] if i + 1 in owner and i + 1 not in breaks else
+                      [passed_over(i, 1)[0], passed_over(i, -1)[0]])
+            for food in (owner[at] for at in beside if at in owner):
+                name = tuple(tokens[food.start:food.start + food.length])
+                dried = index.get(("dried", *name))
+                if dried and ({h.allergen for h in dried[1].hits}
+                              - {h.allergen for h in food.value.hits}):  # type: ignore[attr-defined]
+                    return token
     return ""
 
 
@@ -945,8 +995,10 @@ def _scan_text(
 
     claims = _free_from_claims(ing.text, main_tokens, ruleset)
 
-    matches, leftover = match_phrases(main_tokens, index, max_words)
+    matches, _ = match_phrases(main_tokens, index, max_words)
+    read = {i for m in matches for i in range(m.start, m.start + m.length)}
     matches = _foods(matches)
+    breaks = _breaks(ing.text) if not apart else set()
     across = "" if apart else read_across(ing.text, matches)
     opaque_hit = ""
     heading = _heading(ing.text, main_tokens, matches, ruleset)
@@ -1000,13 +1052,20 @@ def _scan_text(
     # What we could not screen. Both halves matter: an opaque composite whose
     # head word we recognise ("secret sauce") is no more screened than text we
     # did not recognise at all.
+    # Of a fish they are fish; "turkey, trimmings" are the rest of the dinner.
+    read |= {m.start + m.length for m in matches
+             if main_tokens[m.start + m.length:][:1] == ("trimming",)
+             and m.start + m.length not in breaks
+             and any(h.allergen == "fish" for h in m.value.hits)}  # type: ignore[attr-defined]
     unrecognised = tuple(
-        t for t in leftover
-        if t != BREAK and t not in _folded(ruleset.stop_words) and not _NUMERIC_RE.match(t)
+        t for i, t in enumerate(main_tokens)
+        if i not in read and t != BREAK
+        and t not in _folded(ruleset.stop_words) and not _NUMERIC_RE.match(t)
     )
     form = "" if ing.components else (
         _names_a_form(main_tokens, matches, ruleset)
-        or _ends_in_a_form(tuple(w for w in main.split() if w), matches, ruleset))
+        or _ends_in_a_form(tuple(w for w in main.split() if w), matches, ruleset)
+        or _changes_the_food(main_tokens, matches, breaks, index, ruleset))
     if form and not opaque_hit:
         opaque_hit = f"{form!r} can add ingredients the name does not say"
     if not opaque_hit and not ing.components and _names_a_dish(matches, ruleset):

@@ -9,23 +9,26 @@ What a host app will notice. Rule and dataset-schema history is in the README.
 - **Safety: punctuation no longer joins two foods into one.** "1 cup rice, milk"
   was read as rice milk and "butter, beans" as butter beans, so milk was reported
   as nothing found. The same went for "coconut, oil", "chickpeas, flour" and any
-  listed name, with a comma, "&", "/", a bracket or a new line in it. USDA writes
+  listed name, with a comma, "&", "/", a bracket, a tab or a new line in it: only
+  spaces, apostrophes, hyphens and a tight en dash may stand inside a name. USDA writes
   one food that way too, so the line is now `unknown` for whatever is not named,
   and says "may be one food or more than one". Names in the other order ("milk,
   coconut") and notes after a name ("rice milk, unsweetened") keep their answers.
   No verdict got weaker. **Screen stored recipes again** if a clear answer is kept.
 
 - **Ordinary notes no longer leave a line "not fully read".** "Plus" was on the
-  list of harmless words but looked up as "plu"; lengthways, scraps, this and
-  trimmings had the same fault. Added: at, temp, least, packed, firmly, loosely,
+  list of harmless words but looked up as "plu"; lengthways and this had
+  the same fault. Added: at, temp, least, packed, firmly, loosely,
   lightly, heaped, inch, chunks, removed, stems, dry, patted, frying, greasing,
   dusting, squeezed, soaked, overnight, shaken, well, picked, finish, adjust and
   rough; and, only as whole phrases, "zest and juice", "juice and zest", "leaves
-  only", "leaves picked" and "see note". These lines go from `unknown` to nothing
+  only", "leaves picked", "trimmings removed" and "see note". These lines go from `unknown` to nothing
   found; nothing that was `contains` or `may_contain` changed.
 - **Where such a word is part of the food, the line stays `unknown`**: overnight
-  oats, dry roasted nuts, chicken and fish chunks, a name ending in "chunk", and
-  anything "with trimmings". So do "for the sauce" and "for the topping".
+  oats, dry roasted nuts, dry ginger, meat or fish chunks ("chicken, cut into
+  chunks" is read), a name ending in "chunk", and "dry mango" or "mango, dried",
+  because dried mango may contain sulfites. "Trimmings" are read after a fish
+  only. "Scraps", "for the sauce" and "for the topping" stay `unknown` too.
 
 Rule versions: `allergens/2026.12.2`, `dietary/2026.12.2`, `text/2026.12.1`.
 

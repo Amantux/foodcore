@@ -78,7 +78,7 @@ STOP_WORDS: frozenset[str] = frozenset({
     "fillet", "fillets", "loin", "rump", "joint", "rack", "shank", "chop",
     "chops", "drumstick", "drumsticks", "wing", "wings", "leg", "legs",
     "thigh", "thighs", "breast", "breasts", "shoulder", "flesh", "skinned",
-    "deboned", "butterflied", "trimmings", "scraps",
+    "deboned", "butterflied",
     # glue words
     "a", "an", "the", "of", "to", "and", "or", "plus", "with", "without",
     "for", "from", "into", "per", "about", "approx", "approximately",
@@ -99,4 +99,5 @@ STOP_WORDS: frozenset[str] = frozenset({
 #: whole: "juice" alone may be any juice, and "note" may be anything.
 STOP_PHRASES: tuple[str, ...] = (
     "zest and juice", "juice and zest", "leaves only", "leaves picked", "see note",
+    "trimmings removed",
 )

@@ -577,10 +577,8 @@ OPAQUE_TERMS: tuple[str, ...] = (
     "black pudding", "hummous", "humous", "worcester sauce", "tempura",
     "gnocchi", "seafood", "fried chicken",
     # Products, and not the harmless words they are made of: dry roasted nuts are
-    # often dusted with flour, and chicken chunks are often breaded.
-    "overnight oats", "and trimmings", "with trimmings", "the trimmings",
-    "dry roasted", "chicken chunks", "chicken breast chunks",
-    "fish chunks",
+    # often dusted with flour, and dry ginger is a drink.
+    "overnight oats", "dry roasted", "dry ginger",
 )
 
 # Words that say something was done to the food or put round it, without saying
