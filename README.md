@@ -114,6 +114,13 @@ would not, so a long id in your data never turns an answer into an exception.
 (attribution and share-alike). The licence travels with the value because a host
 app cannot work out its obligations from an aggregate number.
 
+## What the allergen screen does not check
+
+**Mustard, celery and lupin are not checked.** All three must be declared in the
+UK and EU. No verdict covers them, so "no known ingredient identified" says
+nothing about them, and an app used there must tell people so. The allergens that
+are checked are the nine US majors, gluten, sulfites and molluscs.
+
 ## Installing
 
 ```bash

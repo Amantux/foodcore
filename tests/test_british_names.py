@@ -6,16 +6,17 @@ food is never dropped on the way.
 import pytest
 
 from foodcore import SourceRecord
-from foodcore.allergens import SensitivityProfile, screen
+from foodcore.allergens import SensitivityProfile, screen, tokenize
 from foodcore.convert import convert_text
 from foodcore.datasets import build_dataset, load_dataset
 from foodcore.dietary import screen_diets
-from foodcore.rules import allergens_v1
+from foodcore.rules import allergen_ruleset, allergens_v1
 from foodcore.rules.household_v1 import (
     HOUSEHOLD_FOODS,
     NAME_CHOICES,
     REFUSED_NAMES,
     USDA_WORDS,
+    free_from,
     is_other_milk,
     usda_wording,
 )
@@ -244,6 +245,9 @@ def test_a_british_name_carries_its_allergen(text, allergen, state):
     ("hot cross buns", "tree_nuts"), ("malt loaf", "egg"), ("salad cream", "soybeans"),
     ("fromage frais", "egg"), ("black pudding", "milk"), ("hummous", "peanuts"),
     ("crabsticks", "sulfites"), ("yorkshire pudding", "soybeans"),
+    ("humous", "egg"), ("worcester sauce", "egg"), ("tempura", "milk"), ("gnocchi", "egg"),
+    ("seafood", "milk"), ("fried chicken", "milk"), ("satay sauce", "egg"),
+    ("oyster sauce", "milk"), ("mini fish pie", "milk"),
 ])
 def test_naming_one_allergen_does_not_clear_the_others(text, allergen):
     """Mutation-checked: a baked or mixed food stays `unknown` for the rest, as
@@ -267,19 +271,217 @@ def test_keto_flags_the_british_name_like_the_american_one(text):
     assert screen_diets([text], ("keto",)).verdicts[0].state.value == "uncertain"
 
 
-@pytest.mark.parametrize("group", sorted(allergens_v1.MARKET_NAMES))
-def test_a_market_name_is_its_allergen_and_nothing_else_is_cleared(group):
+#: Every allergen entry added since 0.3.0, written out so that losing one fails.
+ENTRIES = {
+    ("crustacean_shellfish", "contains"): (
+        "xo sauce"
+    ),
+    ("crustacean_shellfish", "may_contain"): (
+        "crab stick|crabstick|seafood"
+    ),
+    ("egg", "contains"): (
+        "amaretti|banana bread|brioche|caesar dressing|caesar salad dressing|"
+        "chicken egg|creme anglaise|creme patissiere|duck egg|frangipane|goose egg|"
+        "lemon curd|macaroon|nougat|salad cream|yorkshire pudding"
+    ),
+    ("egg", "may_contain"): (
+        "chicken fried steak|corn bread|crab stick|crabstick|custard|fried rice|"
+        "ice cream|lasagne|marzipan|surimi|tagliatelle"
+    ),
+    ("fish", "contains"): (
+        "crabstick|lemon sole|worcester sauce"
+    ),
+    ("fish", "may_contain"): (
+        "furikake|ponzu|seafood|xo sauce"
+    ),
+    ("gluten", "may_contain"): (
+        "pickled onions|plant milk|worcester sauce|worcestershire sauce"
+    ),
+    ("milk", "contains"): (
+        "brioche|caesar dressing|caesar salad dressing|frangipane|fromage frais|"
+        "half & half|half and half|hollandaise|nutella|peanut butter cup|pesto|"
+        "yorkshire pudding"
+    ),
+    ("milk", "may_contain"): (
+        "baklava|banana bread|biscuit|chicken fried steak|corn bread|frittata|"
+        "garlic bread|gentleman's relish|gianduja|ginger nuts|lasagne|lobster bisque|"
+        "naan|pastry|pie crust|praline|roux"
+    ),
+    ("molluscs", "contains"): (
+        "xo sauce"
+    ),
+    ("molluscs", "may_contain"): (
+        "seafood"
+    ),
+    ("peanuts", "may_contain"): (
+        "nut|nut milk"
+    ),
+    ("sesame", "contains"): (
+        "hummous|humous"
+    ),
+    ("sesame", "may_contain"): (
+        "hoisin sauce"
+    ),
+    ("soybeans", "contains"): (
+        "nutella"
+    ),
+    ("soybeans", "may_contain"): (
+        "chocolate|crab stick|crabstick|fried rice|furikake|oyster sauce|plant milk|"
+        "rice cracker|satay|surimi|xo sauce"
+    ),
+    ("sulfites", "may_contain"): (
+        "bottled lemon juice|dried mango|molasses|pickled onions"
+    ),
+    ("tree_nuts", "contains"): (
+        "cashew nut|macadamia nut|pecan nut|pistachio nut"
+    ),
+    ("tree_nuts", "may_contain"): (
+        "butter chicken|plant milk"
+    ),
+    ("wheat", "contains"): (
+        "baklava|bechamel|burger bun|chicken fried steak|creme patissiere|crumpet|custard cream|"
+        "egg noodles|fish sticks|ginger nuts|gnocchi|hot cross bun|malt loaf|"
+        "mini cheddars|mornay sauce|ponzu|scone|shoyu|teacake|tempura|"
+        "yorkshire pudding"
+    ),
+    ("wheat", "may_contain"): (
+        "black pudding|cauliflower cheese|cheese sticks|crab stick|crabstick|falafel|"
+        "fried calamari|fried chicken|fried cod|fried fish|fried haddock|"
+        "fried mozzarella|fried onions|fried plaice|fried prawns|fried rice|"
+        "fried shrimp|fried squid|furikake|lobster bisque|miso|mozzarella sticks|"
+        "oat flour|oat milk|oyster sauce|satay|scampi|surimi"
+    ),
+}
+
+#: Written out again for the same reason.
+MARKET = {
+    "fish": (
+        "arbroath smokie|arctic char|bacalao|barramundi|basa|bass|blackfish|bloater|"
+        "bluefish|bombay duck|bream|brill|burbot|butterfish|carp|catfish|cisco|"
+        "coalfish|coley|croaker|cusk|dogfish|elver|escolar|fishcake|flatfish|"
+        "flounder|gefiltefish|gravadlax|gravlax|grouper|gurnard|hoki|huss|ikura|"
+        "john dory|kingfish|ling|lingcod|lox|mahi mahi|mahimahi|masago|megrim|"
+        "milkfish|mullet|pangasius|patum peperium|perch|pike|pilchard|pollack|"
+        "pompano|pout|ray wing|redfish|river cobbler|rockfish|rollmop|roughy|"
+        "sablefish|saithe|scrod|scup|seafood stick|seatrout|shad|shark|sheefish|"
+        "sheepshead|skate|smelt|sprat|stockfish|sturgeon|sunfish|swordfish|"
+        "taramasalata|taramosalata|tilefish|tobiko|turbot|unagi|wahoo|whitefish|"
+        "whiting|wolffish|yellowtail|zander"
+    ),
+    "crustacean_shellfish": (
+        "barnacle|crabmeat|crawdad|langouste"
+    ),
+    "molluscs": (
+        "conch|cuttlefish|geoduck|limpet|periwinkle|queenie"
+    ),
+    "tree_nuts": (
+        "beechnut|brazilnut|cob nut|cobnut|hazel nut|hickorynut|pilinut|pine kernel|"
+        "pinoli|pinon"
+    ),
+}
+
+
+def _states(text):
+    return {v.allergen: v.state.value for v in screen([text], ALL).verdicts}
+
+
+@pytest.mark.parametrize("name, allergen, state", [
+    (name, allergen, state) for (allergen, state), names in ENTRIES.items()
+    for name in names.split("|")])
+def test_every_entry_says_its_allergen(name, allergen, state):
+    """Mutation-checked: each entry was removed in turn, and this failed."""
+    assert _states(name)[allergen] == state
+
+
+@pytest.mark.parametrize("name, allergen", [
+    (name, allergen) for allergen, names in MARKET.items() for name in names.split("|")])
+def test_a_market_name_is_its_allergen_and_nothing_else_is_cleared(name, allergen):
     """Mutation-checked: turbot is a fish, and nobody has reviewed the rest."""
-    for name in allergens_v1.MARKET_NAMES[group]:
-        for verdict in screen([name], ALL).verdicts:
-            state = verdict.state.value
-            if verdict.allergen == group:
-                assert state == "contains", name
+    states = _states(name)
+    assert states.pop(allergen) == "contains"
+    assert set(states.values()) <= {"unknown", "may_contain"}
+    if allergen != "tree_nuts":
+        for verdict in screen_diets([name], ("vegan", "vegetarian")).verdicts:
+            assert verdict.state.value == "incompatible", verdict.diet
+
+
+def test_a_complete_entry_hides_its_words_from_a_longer_one():
+    # Cider often has sulfites. Cider vinegar is listed as complete.
+    assert _states("apple cider vinegar")["sulfites"] == "no_known_ingredient_identified"
+
+
+def test_the_market_names_are_exactly_these():
+    assert {k: set(v) for k, v in allergens_v1.MARKET_NAMES.items()} == {
+        k: set(v.split("|")) for k, v in MARKET.items()}
+
+
+def test_a_longer_entry_never_says_less_than_one_inside_it():
+    """Over the whole table. Mutation-checked: "fresh pasta" was listed for egg
+    and so lost the wheat of "pasta"."""
+    ruleset = allergen_ruleset()
+    rank = {"contains": 3, "may_contain": 2, "unknown": 1, "no_known_ingredient_identified": 0}
+    entries = {tokenize(p): p for p in ruleset.phrases}
+    listed = {tokenize(p) for p in ruleset.complete}
+    hides, checked = set(), 0
+    for key, phrase in entries.items():
+        spans = [(i, j) for i in range(len(key)) for j in range(i + 1, len(key) + 1)
+                 if key[i:j] in entries and key[i:j] != key]
+        kept = [s for s in spans if key[s[0]:s[1]] in listed]
+        for i, j in spans:
+            if any(a <= i and j <= b and (a, b) != (i, j) for a, b in kept):
+                continue   # inside "peanut butter", "butter" is not an ingredient
+            inner, outer = _states(entries[key[i:j]]), _states(phrase)
+            less = [a for a in outer if rank[outer[a]] < rank[inner[a]]]
+            checked += 1
+            if key in listed:
+                hides |= {key} if less else set()
             else:
-                assert state in ("unknown", "may_contain"), (name, verdict.allergen)
-        if group != "tree_nuts":
-            for verdict in screen_diets([name], ("vegan", "vegetarian")).verdicts:
-                assert verdict.state.value == "incompatible", (name, verdict.diet)
+                assert not less, (phrase, entries[key[i:j]], less)
+    assert checked > 200
+    # An exception that hides nothing is not one.
+    assert {tokenize(p) for p in allergens_v1.COMPLETE_TERMS} == hides & {
+        tokenize(p) for p in allergens_v1.COMPLETE_TERMS}
+
+
+@pytest.mark.parametrize("word", allergens_v1.PROCESS_WORDS)
+def test_a_word_for_processing_leaves_the_rest_unknown(word):
+    """Mutation-checked: "fried" used to be skipped like "chopped"."""
+    assert _states(f"{word} potato")["wheat"] == "unknown"
+    assert _states(f"potato {word}")["egg"] == "unknown"
+
+
+def test_the_words_for_processing_include_these():
+    assert {"fried", "battered", "breaded", "crispy", "stuffed", "filled", "glazed",
+            "nuggets", "fingers", "bites", "balls", "bar", "roll", "pie", "bake", "dip",
+            "style", "flavoured"} <= set(allergens_v1.PROCESS_WORDS)
+
+
+@pytest.mark.parametrize("text", [
+    "chocolate cups", "corn cup", "potato sticks", "carrot small sticks",
+    "lemon chicken", "beef and broccoli", "sesame chicken", "coconut shrimp"])
+def test_a_form_or_a_dish_leaves_the_rest_unknown(text):
+    assert _states(text)["wheat"] == "unknown"
+
+
+@pytest.mark.parametrize("text", [
+    "boiled egg", "raw carrots", "chopped onion", "1 cup rice", "rice, 1 cup",
+    "half a cup of rice", "2 sticks butter", "butter, 2 sticks", "cinnamon stick",
+    "celery sticks", "grilled chicken breast", "tuna in olive oil", "smoked salmon",
+    "salt and pepper", "carrot and celery", "chicken or turkey", "lemon sole",
+    "beef tomato", "2 duck eggs", "goose egg", "chicken egg", "canned tomatoes", "1 cup peanut butter"])
+def test_a_plain_ingredient_is_still_fully_read(text):
+    """Mutation-checked: a rule that caught these would say `unknown` to
+    everything, and nobody would read it."""
+    assert "unknown" not in _states(text).values()
+
+
+@pytest.mark.parametrize("text", [
+    "cashew nuts", "macadamia nuts", "pecan nuts", "pistachio nuts", "pine nuts",
+    "brazil nuts", "cob nuts", "hazel nuts"])
+def test_a_named_nut_is_not_mixed_nuts(text):
+    """Plain "nuts" may include peanuts. Mutation-checked, a name at a time."""
+    states = _states(text)
+    assert states["tree_nuts"] == "contains" and states["peanuts"] != "may_contain"
 
 
 def test_a_plain_fish_is_not_called_a_composite():
@@ -319,6 +521,27 @@ def test_a_plain_fish_is_not_called_a_composite():
     # the longer names must not lose the wheat that "bread" gave them
     ("garlic bread", "wheat", "contains"),
     ("corn bread", "wheat", "contains"),
+    # said by a shorter entry inside
+    ("fresh pasta", "wheat", "contains"),
+    ("banana bread", "wheat", "contains"),
+    ("rye bread", "wheat", "contains"),
+    ("egg fried rice", "egg", "contains"),
+    ("egg fried rice", "wheat", "may_contain"),
+    ("prawn fried rice", "crustacean_shellfish", "contains"),
+    ("chicken fried rice", "soybeans", "may_contain"),
+    ("satay sauce", "wheat", "may_contain"),
+    ("peanut butter cups", "peanuts", "contains"),
+    ("cauliflower cheese", "milk", "contains"),
+    ("digestive biscuits", "milk", "may_contain"),
+    ("puff pastry", "milk", "may_contain"),
+    ("chopped nuts", "peanuts", "may_contain"),
+    ("nut oil", "peanuts", "may_contain"),
+    ("rolled oats", "wheat", "may_contain"),
+    ("porridge oats", "wheat", "may_contain"),
+    ("milk chocolate", "soybeans", "may_contain"),
+    ("white wine vinegar", "sulfites", "may_contain"),
+    ("crab sticks", "crustacean_shellfish", "may_contain"),
+    ("crabsticks", "fish", "contains"),
 ])
 def test_an_allergen_the_name_does_not_say(text, allergen, state):
     assert screen([text], ALL).verdict(allergen).state.value == state
@@ -347,3 +570,70 @@ def test_a_row_with_a_food_nobody_named_is_only_offered(shipped_dataset, text, r
 ])
 def test_naming_the_second_food_still_matches(shipped_dataset, text):
     assert shipped_dataset.resolve_food(text).confident
+
+
+@pytest.mark.parametrize("text", [
+    "milk free chocolate", "dairy free chocolate", "chocolate without milk",
+    "meat free ham", "pea milk", "potato milk", "peanut milk",
+    "unsweetened pea milk", "lupin milk", "egg free noodles", "milk free, chocolate"])
+def test_a_free_from_name_is_not_offered_what_it_is_free_of(shipped_dataset, text):
+    """Mutation-checked: "free" used to match "fat free"."""
+    match = shipped_dataset.resolve_food(text)
+    rows = _names(f for f, _ in match.candidates) + _names(shipped_dataset.search_foods(text, 50))
+    assert rows == []
+
+
+@pytest.mark.parametrize("text, row", [
+    ("gluten free pasta", "Pasta, gluten-free, corn, dry"),
+    ("wheat free bread", "Schar, Gluten-Free, Wheat-Free, Classic White Bread"),
+    ("fat free milk", "Milk, fluid, nonfat, calcium fortified (fat free or skim)"),
+    ("meatless bacon", "Bacon, meatless"),
+    ("butter without salt", "Butter, without salt"),
+    ("potatoes without milk", "Potatoes, mashed, dehydrated, flakes without milk, dry form"),
+    ("apple butter", "Fruit butters, apple"),
+    ("chocolate milk", "Milk, chocolate, lowfat, reduced sugar"),
+    ("chocolate milk", "Candies, milk chocolate"),   # chocolate is no plant milk
+    ("Potatoes, mashed, dehydrated, prepared from granules without milk, whole milk and butter added",
+     "Potatoes, mashed, dehydrated, prepared from granules without milk, whole milk and butter added"),
+    ("goat cheese", "Cheese, goat, hard type"),
+    ("macaroni cheese", "Macaroni and cheese, frozen entree"),
+    ("Burrito, bean and cheese, frozen", "Burrito, bean and cheese, frozen"),
+])
+def test_a_row_that_makes_the_claim_or_is_the_food_is_still_offered(shipped_dataset, text, row):
+    assert row in (_names(f for f, _ in shipped_dataset.resolve_food(text).candidates)
+                   + _names(shipped_dataset.search_foods(text, 50)))
+
+
+def test_a_row_that_claims_it_and_then_adds_it_is_not_offered(shipped_dataset):
+    rows = _names(shipped_dataset.search_foods("potatoes granules without milk", 50))
+    assert rows and not any("milk and butter added" in r for r in rows)
+
+
+def test_what_a_name_says_it_is_free_of():
+    for text, free in [("milk free chocolate", {"milk"}), ("free from gluten and milk", {"gluten", "milk"}),
+                       ("gluten and dairy free bread", {"gluten", "dairy"}),
+                       ("soup, no milk", {"milk"}), ("no added sugar jam", {"sugar"}),
+                       ("nuts, without salt or oil", {"salt", "oil"}), ("non-dairy cream", {"dairy"}),
+                       ("free range eggs", set()), ("eggs, free range", set()),
+                       ("meatless ham", {"meat"}), ("ham (96% fat free)", {"fat"}), ("ham", set())]:
+        assert free_from(text)[0] == free, text
+
+
+def test_long_text_finds_nothing_at_once(shipped_dataset, monkeypatch):
+    """Mutation-checked: no query is even made."""
+    monkeypatch.setattr(type(shipped_dataset), "_query", lambda *a: pytest.fail("queried"))
+    for text in ("milk " * 101, "a," * 251, "x" * 10_000_000):
+        assert shipped_dataset.resolve_food(text).candidates == ()
+        assert shipped_dataset.search_foods(text) == []
+
+
+def test_text_as_long_as_is_read_does_not_raise(shipped_dataset):
+    text = " ".join(f"{i:x}" for i in range(200))[:500]
+    assert shipped_dataset.resolve_food(text).candidates == ()
+    assert shipped_dataset.search_foods(text) == []
+
+
+def test_a_frozen_row_is_not_what_meatballs_means(shipped_dataset):
+    match = shipped_dataset.resolve_food("meatballs")
+    assert not match.confident
+    assert "Meatballs, frozen, Italian style" in _names(f for f, _ in match.candidates)

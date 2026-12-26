@@ -226,7 +226,7 @@ def test_the_reviewed_traps_are_exactly_these():
         "dried milk", "dried mushrooms", "dried walnuts", "dry grated cheese",
         "frozen apricots", "frozen peaches", "frozen sliced peaches",
         "ground pork sausage", "ground sausage", "instant green tea",
-        "mustard seed", "powdered milk", "raw ground pork sausage",
+        "meatballs", "mustard seed", "powdered milk", "raw ground pork sausage",
         "raw ground sausage", "salted cabbage", "sliced frozen strawberries",
         "sliced salami", "smoked cooked ham", "smoked italian sausage",
         "sweetened cherries", "sweetened mango", "venison", "whipped topping",

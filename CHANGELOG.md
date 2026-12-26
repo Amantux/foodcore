@@ -36,37 +36,68 @@ store by key.
   barbecue sauce), "yellow rice" and "granola bar" stop being confident too.
 - **Rolled and porridge oats, crisps, sultanas and treacle** have a usual meaning
   only: offered, not confident, and `convert_text` uses it.
-- **A plant milk, cream, butter, cheese or yogurt is never offered a dairy food.**
-  "Rice milk" used to list rice puddings made with whole milk, and "soy milk" a
-  "non-soy" one.
+- **A plant milk, cream, butter, cheese or yogurt is never offered a dairy food**,
+  for any plant in the dataset. "Rice milk" used to list rice puddings made with
+  whole milk, and "pea milk" a soup made with milk.
+- **"X free", "free from X", "no X" and "without X" are read as claims.** A food
+  naming X is not offered unless its own name makes the claim. "Milk free chocolate" used to find "fat free" milk, and "meat free ham" a
+  96% fat free ham. Often nothing is left to offer.
+- **"Meatballs" is not confident**: USDA's only plain row is a frozen one.
 - **`search_foods` order changed.** The reviewed foods for a listed word come
   first, then names containing the text. If there are none, or the word is
   British, names with all its words in any order follow. Text with a comma is
   matched as written, as before.
-- **A very long line finds nothing** instead of raising `DatasetError`.
+- **Text over 500 characters finds nothing**, at once, in `search_foods` and
+  `resolve_food`. More than about 1,000 words used to raise `DatasetError`.
 
 ### Allergens and diets
 
-Every change is stricter; no verdict got weaker.
+Every change is stricter: no verdict got weaker over the 50,035 phrases compared.
+
+**FoodCore does not check mustard, celery or lupin.** They must be declared in the
+UK and EU, and no answer here says anything about them, "nothing found" included.
+
+Three rules, because "nothing found" was said about words that had been skipped:
+
+- **A longer entry never says less than a shorter one inside it.** "Fresh pasta"
+  was listed for its egg and so lost the wheat of "pasta". The exceptions, such as
+  "butter beans" and "soy sauce", are listed.
+- **Words for coating, filling or assembling are no longer skipped**: fried,
+  battered, breaded, crispy, stuffed, filled, glazed, marinated, pickled, nuggets,
+  fingers, bites, balls, bar, roll, pie, bake, dip, style, flavoured, and stick or
+  cup when it is the food and not the measure. Allergens the name does not give
+  are `unknown`.
+- **Meat or fish named with another food is a dish**, so the same applies to
+  "lemon chicken" and "beef and broccoli". Plain ingredients keep their answers.
+  Of 633 ingredient names, five are newly `unknown`: fish stock and hoisin,
+  oyster, teriyaki and Worcestershire sauce.
+
+And the entries:
 
 - **Now `contains`**: wheat in egg noodles and custard creams; egg in lemon curd.
-  These were reported as nothing found.
-- **Now `may_contain`**: crustaceans in crab sticks, wheat in scampi. These were
-  reported as nothing found.
+- **Now `may_contain`**: crustaceans in crab sticks, wheat in scampi.
 - **Common foods whose allergen is not in the name** were reported as nothing
   found for it.
   - Now `contains`: milk in half and half, hollandaise, brioche, nutella,
-    frangipane and Caesar dressing; egg in brioche, macaroons, amaretti, nougat,
+    frangipane, pesto, peanut butter cups and Caesar dressing; egg in brioche, macaroons, amaretti, nougat,
     frangipane, crème anglaise, crème pâtissière, banana bread and Caesar
     dressing; wheat in béchamel, mornay sauce, crème pâtissière, baklava, burger
-    buns, fish sticks, ginger nuts, shoyu and ponzu; soy in nutella.
+    buns, fresh pasta, rye bread, chicken fried steak, mini cheddars, fish sticks,
+    ginger nuts, shoyu and ponzu; soy in nutella; crustaceans and molluscs in XO
+    sauce.
   - Now `may_contain`: milk in roux, naan, pastry, pie crust, biscuits, garlic
-    bread, corn bread, banana bread, praline, gianduja, baklava, lasagne and
-    frittata; egg in custard, ice cream, marzipan, lasagne, corn bread and
-    surimi; wheat in fried chicken, surimi, satay, oyster sauce, falafel, rye
-    bread and egg fried rice; gluten in miso and Worcestershire sauce; soy in
-    chocolate, satay, oyster sauce, surimi and egg fried rice; peanuts in mixed
-    nuts and nut butter; sesame in hoisin sauce; sulfites in wine vinegar,
+    bread, corn bread, banana bread, praline, gianduja, baklava, lasagne,
+    frittata, digestive biscuits, chicken fried steak, lobster bisque and
+    gentleman's relish; egg in custard, ice cream, marzipan, lasagne, corn bread,
+    fried rice, tagliatelle, chicken fried steak, crab sticks and surimi; wheat in
+    fried chicken, fish, seafood, onions and mozzarella, mozzarella and cheese
+    sticks, cauliflower cheese, surimi, crab sticks, satay, oyster sauce, falafel,
+    miso, oats, oat milk and flour, lobster bisque, furikake and fried rice; gluten
+    in pickled onions, plant milk and Worcestershire sauce; soy in chocolate,
+    satay, oyster sauce, XO sauce, surimi, crab sticks, rice crackers, plant milk,
+    furikake and fried rice; fish in furikake, ponzu and XO sauce; tree nuts in
+    butter chicken and plant milk; peanuts in unnamed, chopped and mixed nuts, nut
+    oil and nut milk; sesame in hoisin sauce; sulfites in wine vinegar,
     pickled onions, bottled lemon juice, dried mango and molasses.
 - **Fish, shellfish and nuts by their market names** now `contains` that one
   allergen, were `unknown`, and stay `unknown` for the others: 89 names of fish
