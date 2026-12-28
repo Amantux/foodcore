@@ -191,6 +191,64 @@ LEDGER = [
             "test_no_detail_contains_a_machine_artifact"
         ),
     ),
+    Regression(
+        pr="#44",
+        idea="idea 409",
+        invariant=(
+            "nutrient_for_portion is pure composition: its value is "
+            "portion_grams × nutrient_per_100g ÷ 100 — the same "
+            "(edible_grams / 100) × nutrient_per_100g arithmetic "
+            "compute_recipe applies — in the nutrient row's unit, and its "
+            "provenance cites both rows (compound source_id), the nutrient "
+            "row's method, the weaker of the two confidences, and the "
+            "caller's version"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_nutrient_for_portion_composes_the_two_lookups"
+        ),
+    ),
+    Regression(
+        pr="#44",
+        idea="idea 409",
+        invariant=(
+            "a refusal from portion_grams comes back through "
+            "nutrient_for_portion unchanged — the same reason, detail and "
+            "ReaskOption list — so the host's existing re-ask loop keeps "
+            "working and no new refusal reason exists"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_nutrient_for_portion_propagates_portion_refusals_unchanged"
+        ),
+    ),
+    Regression(
+        pr="#44",
+        idea="idea 409",
+        invariant=(
+            "missing is never zero: a nutrient the dataset does not record "
+            "refuses through nutrient_for_portion with the same "
+            "no_nutrient_data the nutrient lookup gives, never a computed 0"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_nutrient_for_portion_never_fabricates_zero_for_a_missing_nutrient"
+        ),
+    ),
+    Regression(
+        pr="#44",
+        idea="idea 409",
+        invariant=(
+            "an unknown food or measure refuses through "
+            "nutrient_for_portion with the same no_portion_data the portion "
+            "lookup gives — no crash, no exception leakage, and no nutrient "
+            "rate invented for a food that never resolved"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_nutrient_for_portion_refuses_unknown_food_and_measure_as_today"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

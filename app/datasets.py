@@ -939,6 +939,46 @@ class Dataset:
             ),
         )
 
+    def nutrient_for_portion(self, food_key: str, measure: str, nutrient: str,
+                              *, version: str, qualifier: str | None = None,
+                              size: str | None = None) -> Outcome:
+        """One nutrient for ONE household measure of a food, with provenance.
+
+        Pure composition of the two lookups above: grams from
+        ``portion_grams`` × the ``nutrient_per_100g`` rate ÷ 100 — the same
+        ``ingredient_nutrient = (edible_grams / 100) × nutrient_per_100g``
+        formula ``compute_recipe`` applies internally (see ``app/nutrition.
+        py``). Nothing new is invented here: a refusal from either lookup
+        (missing portion row, missing nutrient row) is returned UNCHANGED,
+        so hosts keep their existing re-ask loop and "missing is never
+        zero" keeps holding.
+        """
+        portion = self.portion_grams(food_key, measure, version=version,
+                                      qualifier=qualifier, size=size)
+        if isinstance(portion, Unresolved):
+            return portion
+        per_100g = self.nutrient_per_100g(food_key, nutrient, version=version)
+        if isinstance(per_100g, Unresolved):
+            return per_100g
+        # Chained provenance, per the compound-id precedent in portion_grams:
+        # the composed source_id names BOTH rows (the portion citation already
+        # carries "food#portion"), the nutrient row's method governs, the
+        # weaker confidence of the two rows governs, and the caller's version
+        # is stamped — so the answer cites everything it was derived from.
+        return Resolved(
+            value=(portion.value / 100) * per_100g.value,
+            unit=per_100g.unit,
+            provenance=self._provenance(
+                per_100g.provenance.source,
+                f"{portion.provenance.source_id}#"
+                f"{per_100g.provenance.source_id}",
+                per_100g.provenance.method,
+                min(portion.provenance.confidence,
+                    per_100g.provenance.confidence),
+                version,
+            ),
+        )
+
     def provenance_for(self, provider: str, source_id: str, method: str,
                        confidence: float, version: str) -> Provenance:
         """Mint a ``Provenance`` citing this file's snapshot for ``provider``.

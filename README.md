@@ -129,6 +129,7 @@ Everything else is private and may change without notice.
 | `VocabularyError`, `SOURCES`, `METHODS`, `LICENSES` | the closed vocabularies and the error raised on a violation |
 | `load_dataset(path=None, *, allow_minimal=True)` | open the reference dataset (see below) |
 | `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)` → `FoodRecord`; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
+| `Dataset.nutrient_for_portion(food_key, measure, nutrient, *, version, qualifier=None, size=None)` | how much of `<nutrient>` is in one described portion? → `Outcome`: `portion_grams` × `nutrient_per_100g` ÷ 100 in one call, cited to both rows; a refusal from either lookup comes back unchanged (example below) |
 | `FoodRow` | `key`, `name`, `provider`, `source_id` — a **candidate**, without measurements. What `search_foods` returns |
 | `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None, *, qualifier=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
 | `Portion` | one measured portion: `measure`, `size`, `qualifier`, `amount`, `gram_weight`, `grams_per_unit`, `method`, `confidence`, `source_id`, `raw_text` |
@@ -159,6 +160,53 @@ Two ways to get from a name to a food, and they are not interchangeable:
 whose `portions` is empty means *this food publishes no portions*, and a
 candidate list must not say that about every candidate. Ask for
 `food_record(key)` when you need the measurements.
+
+**One call, one answer: a nutrient for one portion.** `nutrient_for_portion`
+composes the two lookups above into the question a diary actually asks — *how
+much of a nutrient is in one described portion?* — with the same
+`(grams / 100) × per_100g` arithmetic `compute_recipe` applies internally,
+cited to both rows it was derived from:
+
+```python
+banana = dataset.resolve_food("banana").food      # confident: the lone match
+outcome = dataset.nutrient_for_portion(banana.key, "banana", "protein",
+                                       version=foodcore.rule_version("convert"),
+                                       size="medium")
+# Resolved(1.3, "g", provenance=…) — one call, one answer: the protein in one
+# medium banana, ~118 g × the recorded rate per 100 g ÷ 100, cited to the
+# portion row AND the nutrient row alike
+```
+
+Nothing is invented to produce that answer, and nothing is swallowed to avoid
+one: a refusal from either layer comes back **unchanged** — same reason, same
+detail, same options — so the re-ask loop keeps working and no new refusal
+reason exists. A measure the food publishes only prepared refuses through the
+composed call with the onion's own choices:
+
+```python
+ask = dataset.nutrient_for_portion("usda:170000", "cup", "protein",
+                                   version=foodcore.rule_version("convert"))
+# Unresolved(reason="qualifier_required",
+#            detail="Onions, raw publishes 'cup' only as chopped, sliced —
+#                    these differ materially; say which",
+#            options=(ReaskOption("qualifier", "chopped", "chopped"),
+#                     ReaskOption("qualifier", "sliced", "sliced")))
+# re-asking with options[0].value goes through this same call — the option
+# IS the argument
+```
+
+A nutrient the file does not record likewise refuses with the nutrient
+lookup's own sentence — missing is never zero:
+
+```python
+missing = dataset.nutrient_for_portion(banana.key, "banana", "sodium",
+                                       version=foodcore.rule_version("convert"),
+                                       size="medium")
+# Unresolved(reason="no_nutrient_data",
+#            detail="The reference dataset records no 'sodium' for 'usda:…'.
+#                    This is not zero — import a dataset that covers this
+#                    food, or pick a closer match.")
+```
 
 ## Reference data: the host owns the file
 
@@ -245,6 +293,13 @@ a name matches several distinct foods. Branch on all of them:
 | `size_required` | published only by size (small/medium/large). `options` carry the sizes a re-ask can answer — `value` the exact `size=`; `sized_portions(measure)` enumerates the published ones |
 | `no_portion_data` | genuinely absent from the dataset |
 | `ambiguous_food` | `convert_text`'s matcher found several distinct foods and refused to pick. `options` carry the candidates; each `value` is the food key you can hand to `food_record(key)`, `portion_grams(key, …)` — or straight back to `convert_text(..., food_key=key)`, which finishes the conversion in one call. A key in no dataset refuses `unknown_food` naming the key, never a fallback to the text |
+
+`nutrient_for_portion` adds **no refusal reason of its own**: it refuses at
+these same layers with these same options. A portion refusal comes back with
+the identical reason, detail and `ReaskOption`s, so re-asking through it works
+exactly as through `portion_grams`; and a nutrient the file does not record
+comes back as `nutrient_per_100g`'s own `no_nutrient_data` — the "this is not
+zero" sentence — never a computed zero.
 
 There is deliberately **no spread threshold**. A food either publishes an
 unqualified row for the measure or it does not; inventing "refuse only if they
