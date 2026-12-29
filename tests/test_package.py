@@ -282,9 +282,32 @@ ENGINE_MODULES = {
     "nutrition.py",
     "provenance.py",
     "registry.py",
+    #: Restored 2026-12-29 (idea 418, card t_4e0f070e): the JSON-day read
+    #: path -- daily_total/DailyTotal and the summary card renderer -- with
+    #: the SQLite write surface that rides in the same preserved module.
+    #: Preserved at e299905, restored so AC1/AC8/AC9 are proven where they
+    #: live: the daily total and the card recompute across a moved entry's
+    #: changed day.
+    "store.py",
+    "summary.py",
     "test_contract.py",
     "units.py",
     "data/__init__.py",
+    #: Restored 2026-12-29 on forge direction (idea 418, cards t_ab8d1d5e and
+    #: t_8ce64f42): the diary storage seam and the move-scoped UI surface
+    #: preserved at e299905 after PR #54 removed them from the engine.
+    "diary/__init__.py",
+    "diary/db.py",
+    "diary/ui.py",
+    #: Restored 2026-12-29 (idea 418, card t_d0912339): the versioned-entry
+    #: contract gate -- contract.py, its private persistence.py, and the
+    #: DiaryStore facade store.py -- preserved at e299905, restored so AC4 is
+    #: proven where it lives: a move-shaped write that drops a required field
+    #: or mismatches the contract version is refused before any file write.
+    #: seam.py and resolver.py stay out until a card asks for them.
+    "diary/contract.py",
+    "diary/persistence.py",
+    "diary/store.py",
     "rules/__init__.py",
     "rules/allergens_v1.py",
     "rules/dietary_v1.py",

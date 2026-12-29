@@ -46,6 +46,10 @@ packages = [
     "foodcore.sources",
     "foodcore.data",
     "foodcore.rules",
+    # Restored 2026-12-29 on forge direction (idea 418, card t_ab8d1d5e): the
+    # diary storage seam preserved at e299905 after PR #54. Every subpackage
+    # must be listed here -- see the NOTE above.
+    "foodcore.diary",
 ]
 
 [tool.setuptools.package-data]
