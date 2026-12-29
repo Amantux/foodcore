@@ -38,10 +38,12 @@ from .allergens import (
     IngredientRef,
     SensitivityProfile,
     build_phrase_index,
-    match_phrases,
-    tokenize,
+    explained,
+    quoted,
+    read_names,
+    words_of,
 )
-from .provenance import Provenance
+from .provenance import Provenance, bounded_ref
 from .rules import DietaryRuleset, dietary_ruleset
 
 __all__ = [
@@ -147,9 +149,14 @@ class DietEvidence:
         stays in the data fields; this is the human half of the same
         evidence. A ruleset note folds in plainly when there is one.
         """
-        where = (f'the ingredient "{self.ingredient}"'
+        body = self.finding()
+        return f"{body}. {self.note}" if self.note else body
+
+    def finding(self) -> str:
+        """Which ingredient, which term and what it means, without the note."""
+        where = (f'the ingredient "{quoted(self.ingredient)}"'
                  if self.ingredient else "the recipe")
-        term = self.matched_term
+        term = quoted(self.matched_term)
         if self.contributes is DietState.INCOMPATIBLE:
             body = (f"{where} contains {term}, so the recipe is incompatible"
                     if term else
@@ -163,7 +170,7 @@ class DietEvidence:
             body = f"{where} could not be screened"
         else:  # NO_CONFLICT_IDENTIFIED — the coverage record
             body = f"{where} shows no conflict identified"
-        return f"{body}. {self.note}" if self.note else body
+        return body
 
 
 @dataclass(frozen=True)
@@ -212,12 +219,12 @@ class DietVerdict:
         return self.state in (DietState.UNCERTAIN, DietState.UNKNOWN)
 
     def explain(self) -> str:
-        """One plain sentence: the label and the state.
+        """The label, the state, and which ingredient and term decided it.
 
         An advisory diet's wording travels in the ``advisory`` data field,
-        not in this prose; the evidence detail lives in ``evidence``.
+        not in this prose.
         """
-        return f"{self.label}: {self.state}"
+        return explained(self.label, self.state, self.evidence)
 
     def __str__(self) -> str:  # pragma: no cover - human-facing only
         return f"{self.label}: {self.state}"
@@ -313,7 +320,7 @@ def _index_for(ruleset: DietaryRuleset):
 def _provenance(ruleset: DietaryRuleset, rule_id: str, kind: str) -> Provenance:
     return Provenance(
         source=ruleset.source,
-        source_id=rule_id,
+        source_id=bounded_ref(rule_id, "rule"),
         retrieved=ruleset.retrieved,
         method="inferred",
         version=ruleset.version,
@@ -326,6 +333,11 @@ def _provenance(ruleset: DietaryRuleset, rule_id: str, kind: str) -> Provenance:
 class _Scan:
     label: str
     hits: list[tuple[str, str]] = field(default_factory=list)  # (class, phrase)
+    unscreened: tuple[str, ...] = ()
+
+
+def _classes(value: object) -> set[str]:
+    return set(value)  # type: ignore[call-overload]
 
 
 def _scan(
@@ -338,10 +350,14 @@ def _scan(
     label = f"{path} → {ing.text}" if path else ing.text
     scan = _Scan(label=label)
     index, max_words = _index_for(ruleset)
-    matches, _leftover = match_phrases(tokenize(ing.text), index, max_words)
+    matches, also = read_names(ing.text, words_of(ing.text), index, max_words, says=_classes)
     for match in matches:
         for cls in match.value:  # type: ignore[attr-defined]
             scan.hits.append((cls, match.phrase))
+    for how, why in also.items():
+        other, _ = read_names(ing.text, words_of(ing.text, how), index, max_words, how, says=_classes)
+        if {c for m in other for c in m.value} - {c for c, _ in scan.hits}:  # type: ignore[attr-defined]
+            scan.unscreened += (why,)
     scans = [scan]
     for component in ing.components:
         scans.extend(_scan(component, ruleset, path=label))
@@ -459,7 +475,7 @@ def screen_diets(
         # Lines we could not screen are `unknown` for every diet that got no
         # other evidence from them — the dietary mirror of the allergen rule.
         for scan in scans:
-            reasons = unscreened.get(scan.label, ())
+            reasons = dict.fromkeys((*unscreened.get(scan.label, ()), *scan.unscreened))
             if not reasons or scan.label in lines_with_conflict:
                 continue
             for reason in reasons:

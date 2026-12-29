@@ -4,8 +4,11 @@ These are structural tests. They are cheap, and each one fails loudly the first
 time somebody reaches for a host app's convenience.
 """
 import ast
+import importlib
 import os
 import re
+import subprocess
+import sys
 import pathlib
 
 import pytest
@@ -109,12 +112,6 @@ def test_public_surface_is_small_and_explicit():
         "Dataset", "Finding", "FoodRow", "FoodRecord", "Portion", "FoodMatch",
         "load_dataset", "build_dataset", "check_dataset",
         "__version__", "RULE_EPOCH", "DATASET_SCHEMA_VERSION", "rule_version",
-        # the export-token host contract (README: "Export tokens")
-        "verify_export_token", "TokenStore", "TokenStoreError",
-        "full_delete", "FullDeleteReceipt", "token_fingerprint",
-        "ExportTokenError", "MalformedTokenError",
-        "OK", "EXPIRED", "INVALID", "REVOKED",
-        "redact_secrets", "REDACTED",
     }
 
 
@@ -258,13 +255,92 @@ def test_the_declared_version_matches_the_build_metadata():
     assert foodcore.__version__ in (declared, "0.0.0+source")
 
 
-def test_the_release_checklist_is_the_single_source_of_truth_for_the_three_gates():
-    """MUTATION GUARD for PR #20 (idea 42): the release checklist is the process
-    gate for the diary's undo / re-log surface. The gates are owner-attested,
-    not CI-enforced -- delete or gut the document and this goes red.
+#: Every module FoodCore is made of. This list is the point of the test below,
+#: not a convenience for it.
+#:
+#: FoodCore is a REFERENCE ENGINE: what a food weighs, what it contains, what
+#: it must be declared as, and where each of those facts came from. Units,
+#: conversion, datasets and their sources, nutrition arithmetic, allergen and
+#: dietary screening, provenance — and nothing a host app would call a
+#: feature. It has two hosts (Edibl, myMeal) and has to stay installable into
+#: both with zero dependencies.
+#:
+#: It once grew a whole product in here — a food diary with its own store,
+#: importer, export tokens and UI contracts, 18 modules — one reasonable PR at
+#: a time, each green. Nothing ever asked "does this belong in the engine?",
+#: so this does. Adding a module means adding it to this list, and adding it
+#: to this list means you have decided it is reference-engine work. If it is
+#: something a user does rather than something a food is, it belongs in a
+#: host app, or in its own package that depends on this one.
+ENGINE_MODULES = {
+    "__init__.py",
+    "allergens.py",
+    "cli.py",
+    "convert.py",
+    "datasets.py",
+    "dietary.py",
+    "nutrition.py",
+    "provenance.py",
+    "registry.py",
+    "test_contract.py",
+    "units.py",
+    "data/__init__.py",
+    "rules/__init__.py",
+    "rules/allergens_v1.py",
+    "rules/dietary_v1.py",
+    "rules/household_v1.py",
+    "rules/rulesets.py",
+    "rules/text_v1.py",
+    "sources/__init__.py",
+    "sources/usda.py",
+}
+
+
+def test_the_engine_is_exactly_these_modules():
+    """A new module under ``app/`` fails here until it is added on purpose.
+
+    Mutation-checked 2026-12-25: an empty ``app/diary/__init__.py`` or
+    ``app/store.py`` turns this red, and removing it turns it green again.
     """
-    text = (PKG_DIR.parent / "docs" / "release-checklist.md").read_text(encoding="utf-8")
-    assert "single source of truth" in text
-    assert "owner-attested, not CI-enforced" in text
-    for gate in ("Gate (a)", "Gate (b)", "Gate (c)"):
-        assert gate in text, "the checklist no longer names %s" % gate
+    on_disk = {p.relative_to(PKG_DIR).as_posix() for p in _module_files()}
+
+    unexpected = sorted(on_disk - ENGINE_MODULES)
+    assert not unexpected, (
+        f"new module(s) under app/: {unexpected}. FoodCore is a reference "
+        "engine (units, conversion, datasets, nutrition, allergen and dietary "
+        "screening, provenance). If this is engine work, add it to "
+        "ENGINE_MODULES in tests/test_package.py; if it is a feature, it "
+        "belongs in a host app or its own package."
+    )
+    gone = sorted(ENGINE_MODULES - on_disk)
+    assert not gone, (
+        f"module(s) listed in ENGINE_MODULES no longer exist: {gone}. "
+        "Remove them from the list in the same change."
+    )
+
+
+def test_a_release_tag_must_name_the_declared_version(tmp_path):
+    """v0.2.1 was tagged on a tree that said 0.2.0. Mutation-checked: making
+    `check_tag.main` always return 0 turns this red."""
+    script = PKG_DIR.parent / "wheelcheck" / "check_tag.py"
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nversion = "0.2.0"\n')
+    codes = {tag: subprocess.run([sys.executable, str(script), tag, str(pyproject)],
+                                 capture_output=True).returncode
+             for tag in ("v0.2.0", "v0.2.1", "0.2.0")}
+    assert codes == {"v0.2.0": 0, "v0.2.1": 1, "0.2.0": 1}
+
+
+def test_the_contract_calls_every_name_the_readme_calls_public():
+    """A name a host may use must be one a host's CI would notice losing."""
+    readme = (PKG_DIR.parent / "README.md").read_text(encoding="utf-8")
+    tree = ast.parse((PKG_DIR / "test_contract.py").read_text(encoding="utf-8"))
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    used |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    table = readme.split("| Module | Public names |")[1].split("\n\n")[0]
+    rows = [row.split("|")[1:3] for row in table.splitlines() if "`foodcore." in row]
+    assert len(rows) == 5
+    for module, names in rows:
+        loaded = importlib.import_module(module.strip().strip("`"))
+        for name in re.findall(r"`(\w+)`", names):
+            assert hasattr(loaded, name) and name in used, (module, name)

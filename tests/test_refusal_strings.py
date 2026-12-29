@@ -109,6 +109,41 @@ def test_size_required_detail_is_a_plain_sentence(sized_dataset):
     _assert_read_aloud_clean(got.detail)
 
 
+def test_an_explanation_names_the_ingredient_and_the_term():
+    """0.3.0 development had cut these to "Peanuts: contains", which tells a
+    cook nothing. Mutation-checked: returning only the label and state fails."""
+    lines = ["3 tbsp peanut butter", "2 eggs", "100g honey"]
+    profile = SensitivityProfile(allergens=("peanuts",), custom_exclusions=("honey",))
+    said = screen(lines, profile)
+    assert said.verdict("peanuts").explain() == (
+        'Peanuts: contains. The ingredient "3 tbsp peanut butter" contains '
+        "peanut butter.")
+    reasons = said.decide(AvoidancePolicy.STRICT).reasons()
+    assert len(reasons) == 2
+    assert any('"100g honey" contains honey' in r for r in reasons)
+
+    vegan = screen_diets(lines, ("vegan",)).verdicts[0].explain()
+    assert '"2 eggs"' in vegan and '"100g honey"' in vegan
+
+
+def test_an_explanation_is_bounded_whatever_the_recipe_says():
+    """Mutation-checked: quoting the line as written, or listing every
+    ingredient, fails."""
+    nasty = "peanut\n\x1b[31m\u202e " + "x" * 500
+    verdict = screen([nasty] + [f"peanut {i}" for i in range(20)],
+                     SensitivityProfile(allergens=("peanuts",))).verdicts[0]
+    text = verdict.explain()
+    assert text.isprintable() and len(text) < 500
+    assert text.endswith("And 18 more.")
+    assert len(verdict.evidence) == 21, "the data keeps every one"
+    assert verdict.evidence[0].ingredient == nasty, "and as written"
+
+
+def test_a_clear_result_is_not_given_reasons():
+    clear = screen(["2 carrots"], SensitivityProfile(allergens=("peanuts",))).verdicts[0]
+    assert clear.explain() == "Peanuts: no known ingredient identified (not a safety claim)"
+
+
 def test_evidence_and_verdict_prose_is_plain(dataset):
     """One allergen screening and one diet screening, end to end: every
     verdict explain(), evidence describe() and decision reason() must read

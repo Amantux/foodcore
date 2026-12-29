@@ -17,9 +17,6 @@ ENFORCEMENT section resolves every repo-side guard at collection time, so a
 renamed or deleted guard fails collection of this module loudly instead of
 silently skipping its row.
 
-Idea 98's mutation/undo sequence fuzzer will later append rows to ``LEDGER``
-as it discovers new invariants; building the fuzzer is out of scope here.
-
 Run the suite with ``python3 -m pytest -q`` from the checkout.
 """
 
@@ -46,136 +43,6 @@ Regression = namedtuple('Regression', 'pr idea invariant guard')
 
 LEDGER = [
     Regression(
-        pr="#13",
-        idea="idea 9",
-        invariant=(
-            "the one-tap re-log write lands through the store's single writer "
-            "path — the upsert on the log slot — so the re-log replaces the "
-            "slot rather than duplicating it"
-        ),
-        guard=(
-            "tests/test_diary.py::"
-            "test_one_tap_write_writes_todays_entry_through_the_upsert_path"
-        ),
-    ),
-    Regression(
-        pr="#22",
-        idea="idea 47",
-        invariant=(
-            "the synced store receives only final entries with valid provenance; "
-            "snapshots never cross"
-        ),
-        guard=(
-            "tests/test_diary.py::"
-            "test_device_local_write_writes_a_snapshot_and_not_the_synced_store"
-        ),
-    ),
-    Regression(
-        pr="#26",
-        idea="idea 51",
-        invariant=(
-            "the full-delete control's named triggers, confirmation dialogs, "
-            "outcome announcements and focus after delete"
-        ),
-        guard=(
-            "tests/test_diary.py::"
-            "test_the_confirmed_delete_announces_its_outcome_and_lands_focus_"
-            "on_the_export_control"
-        ),
-    ),
-    Regression(
-        pr="#27",
-        idea="idea 48",
-        invariant=(
-            "the export is the write path by which diary content leaves the "
-            "device, and the only one; the document it writes is versioned and "
-            "closed"
-        ),
-        guard=(
-            "tests/test_diary_export.py::"
-            "test_the_export_document_is_closed_against_unknown_keys"
-        ),
-    ),
-    Regression(
-        pr="#21",
-        idea="idea 46",
-        invariant=(
-            "nothing but the contract may hand-write the entry shape, so no "
-            "module can build an Entry dict by hand and drift from it"
-        ),
-        guard=(
-            "tests/test_diary_contract.py::"
-            "test_no_module_outside_the_contract_builds_an_entry_dict_by_hand"
-        ),
-    ),
-    Regression(
-        pr="#24",
-        idea="idea 77",
-        invariant=(
-            "every write is serialized through the contract's own serializer "
-            "before it lands, so a later process reads back what an earlier "
-            "one wrote"
-        ),
-        guard=(
-            "tests/test_diary_store.py::"
-            "test_a_fresh_store_reads_back_an_entry_written_by_a_previous_store"
-        ),
-    ),
-    Regression(
-        pr="#11",
-        idea="idea 7",
-        invariant=(
-            "one SQLite file, one table, no stored totals: the per-day kcal "
-            "total is summed on demand from the rows themselves, so it can "
-            "never disagree with the data it was computed from"
-        ),
-        guard=(
-            "tests/test_roundtrip.py::"
-            "test_add_edit_delete_cycle_totals_reflect_the_remaining_rows"
-        ),
-    ),
-    Regression(
-        pr="#18",
-        idea="idea 38",
-        invariant=(
-            "the mutation hook recomputes the summary card after the undo "
-            "attempt, so the card never lags a mutation and — on a failed "
-            "undo — rolls the display back rather than leaving a stale card "
-            "behind"
-        ),
-        guard=(
-            "tests/test_diary.py::"
-            "test_a_failed_mutation_still_refreshes_so_the_card_does_not_stay_stale"
-        ),
-    ),
-    Regression(
-        pr="#20",
-        idea="idea 42",
-        invariant=(
-            "the release gates are owner-attested, not CI-enforced; the "
-            "checklist is the single source of truth for the three "
-            "pre-release gates"
-        ),
-        guard=(
-            "tests/test_package.py::"
-            "test_the_release_checklist_is_the_single_source_of_truth_for_the_"
-            "three_gates"
-        ),
-    ),
-    Regression(
-        pr="#12",
-        idea="idea 8",
-        invariant=(
-            "re-importing the same CSV must not duplicate or write a source "
-            "outside the vocabulary: the slot collision is absorbed as a "
-            "no-op rather than an overwrite"
-        ),
-        guard=(
-            "tests/test_import.py::"
-            "test_importing_the_same_csv_twice_is_a_safe_noop"
-        ),
-    ),
-    Regression(
         pr="#40",
         idea="idea 316",
         invariant=(
@@ -189,6 +56,55 @@ LEDGER = [
         guard=(
             "tests/test_refusal_strings.py::"
             "test_no_detail_contains_a_machine_artifact"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="lone-candidate floor",
+        invariant=(
+            "resolve_food is confident only on evidence that the words NAME "
+            "the food; being the only row to contain them is not evidence"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_lone_candidate_still_needs_evidence"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="reviewed traps",
+        invariant=(
+            "a phrase whose only confident match was read by hand and found to "
+            "be another food is never confident again"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_reviewed_trap_is_refused_with_choices"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="an assumed state says so",
+        invariant=(
+            "a plain name answered in its as-is state names the assumption in "
+            "provenance, at lowered confidence, and a stated one wins"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_a_plain_name_takes_the_as_is_state_and_says_so"
+        ),
+    ),
+    Regression(
+        pr="#56",
+        idea="convert and portion_grams agree",
+        invariant=(
+            "a measure published only prepared is refused with its choices by "
+            "every entry point and in both directions, never derived from "
+            "another measure"
+        ),
+        guard=(
+            "tests/test_match_floor_and_density.py::"
+            "test_convert_and_portion_grams_agree_on_every_food"
         ),
     ),
     Regression(

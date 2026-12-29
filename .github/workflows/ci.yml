@@ -104,3 +104,10 @@ jobs:
           cp -r wheelcheck /tmp/wheelcheck-run
           cd /tmp/wheelcheck-run
           /tmp/v/bin/python -m pytest -q .
+
+      - name: Run the consumer contract the way a host would
+        # `foodcore.test_contract` ships in the wheel so Edibl's and myMeal's CI
+        # can run it against the version they pin.
+        run: |
+          cd /tmp/wheelcheck-run
+          /tmp/v/bin/python -m pytest -q --pyargs foodcore.test_contract
