@@ -36,6 +36,24 @@ def write_dataset(path, *, provider="usda", license="CC0-1.0"):
     return path
 
 
+def write_named_dataset(path, names, *, provider="usda"):
+    """A dataset whose foods are exactly `names` (keys provider:0, :1, ...),
+    built through the public writer. For the matcher guards below, which need
+    specific names rather than the fixed 'Flour, wheat, white'."""
+    build_dataset(
+        path,
+        sources=[SourceRecord(provider=provider, dataset_version="v1",
+                              retrieved_at="2026-01-01", license="CC0-1.0",
+                              record_count=len(names))],
+        foods=[{"key": f"{provider}:{i}", "name": name, "provider": provider,
+                "source_id": str(i)} for i, name in enumerate(names)],
+        portions=[],
+        nutrients=[],
+        builder="test",
+    )
+    return path
+
+
 # --- resolution order ---------------------------------------------------
 
 def test_explicit_path_is_used_when_given(tmp_path):
@@ -515,6 +533,140 @@ def test_search_treats_like_wildcards_as_literal_text(tmp_path):
     assert dataset.search_foods("%") == []
 
 
+def test_an_accented_stored_name_is_found_by_an_unaccented_query(tmp_path):
+    """One direction of the fold, through both entry points.
+
+    SQLite's lower() folds ASCII only and tokenise's [a-z0-9%] class drops
+    accents, so before the matcher was routed through units.normalise a
+    stored 'Café' was invisible to 'cafe' — silently, with no error anywhere.
+
+    Mutation-checked: routing _match_tokens through bare tokenise (dropping
+    normalise) turns this red — resolve_food stops being confident on 'cafe'
+    because the stored 'Café' indexes as 'caf' while the query stays 'cafe'.
+    """
+    dataset = load_dataset(write_named_dataset(str(tmp_path / "accent.sqlite"),
+                                               ["Café"]))
+
+    assert [row.key for row in dataset.search_foods("cafe")] == ["usda:0"]
+
+    match = dataset.resolve_food("cafe")
+    assert match.confident is True
+    assert [food.key for food, _ in match.candidates] == ["usda:0"]
+
+
+def test_an_unaccented_stored_name_is_found_by_an_accented_query(tmp_path):
+    """The other direction: the query folds too, so 'café' finds a stored
+    'Cafe' in search_foods and resolves it confidently.
+
+    Mutation-checked: bare tokenise in _match_tokens turns this red — the
+    query 'café' tokenises to 'caf' while the stored 'Cafe' indexes as
+    'cafe', so resolve_food is no longer confident on it."""
+    dataset = load_dataset(write_named_dataset(str(tmp_path / "plain.sqlite"),
+                                               ["Cafe"]))
+
+    assert [row.key for row in dataset.search_foods("café")] == ["usda:0"]
+
+    match = dataset.resolve_food("café")
+    assert match.confident is True
+    assert [food.key for food, _ in match.candidates] == ["usda:0"]
+
+
+def test_a_decomposed_name_matches_its_precomposed_form(tmp_path):
+    """'Cafe\\u0301' (e + combining acute) and 'Café' (one code point) are the
+    same name to the matcher: normalise NFKD-decomposes before folding, so
+    each spelling finds the other, in both entry points, in both directions.
+
+    Mutation-checked: bare tokenise in _match_tokens turns this red — 'Café'
+    queries as 'caf' while the decomposed spelling indexes as 'cafe', so
+    neither direction resolves confidently."""
+    decomposed = load_dataset(
+        write_named_dataset(str(tmp_path / "dec.sqlite"), ["Cafe\u0301"]))
+    precomposed = load_dataset(
+        write_named_dataset(str(tmp_path / "pre.sqlite"), ["Café"]))
+
+    assert [row.key for row in decomposed.search_foods("Café")] == ["usda:0"]
+    match = decomposed.resolve_food("Café")
+    assert match.confident is True
+    assert [food.key for food, _ in match.candidates] == ["usda:0"]
+
+    assert [row.key for row in precomposed.search_foods("Cafe\u0301")] == ["usda:0"]
+    match = precomposed.resolve_food("Cafe\u0301")
+    assert match.confident is True
+    assert [food.key for food, _ in match.candidates] == ["usda:0"]
+
+
+def test_uppercase_accented_names_are_found_by_lower_case_queries(tmp_path):
+    """The SQLite-lower trap: stored 'CRÈME' keeps its È under lower(), so
+    `lower(name) LIKE '%creme%'` never matches. `name_norm` is folded in
+    Python at build time and the needle is folded the same way before the
+    LIKE, so case and accent fold together.
+
+    Mutation-checked: bare tokenise in _match_tokens turns this red —
+    'CRÈME' indexes as 'cr me' under the ASCII class, so no plain lower-case
+    query resolves it."""
+    dataset = load_dataset(write_named_dataset(
+        str(tmp_path / "upper.sqlite"), ["CRÈME", "JALAPEÑO"]))
+
+    assert [row.key for row in dataset.search_foods("creme")] == ["usda:0"]
+    assert [row.key for row in dataset.search_foods("jalapeno")] == ["usda:1"]
+
+    for query, key in (("creme", "usda:0"), ("jalapeno", "usda:1")):
+        match = dataset.resolve_food(query)
+        assert match.confident is True
+        assert [food.key for food, _ in match.candidates] == [key]
+
+
+def test_a_fully_non_ascii_name_is_findable_by_its_own_name(tmp_path):
+    """'ÄÖÜ' has no ASCII letters: under the old ASCII-only tokenise it yielded
+    no tokens at all and resolve_food could never match it. Its characters
+    have NFKD decompositions, so normalise folds the name to 'aou' on both
+    sides and it now token-matches itself.
+
+    KNOWN LIMIT, out of scope: characters WITHOUT an NFKD decomposition to
+    ASCII ('ø', 'ł', Greek/Cyrillic) survive casefold but are still dropped by
+    tokenise's [a-z0-9%] class, so resolve_food cannot token-match them;
+    search_foods still substring-matches them via name_norm.
+
+    Mutation-checked: bare tokenise in _match_tokens turns this red — 'ÄÖÜ'
+    has no ASCII tokens at all, so resolve_food's query yields no tokens and
+    the match comes back not-confident.
+    """
+    dataset = load_dataset(write_named_dataset(
+        str(tmp_path / "nonascii.sqlite"), ["ÄÖÜ"]))
+
+    assert [row.key for row in dataset.search_foods("ÄÖÜ")] == ["usda:0"]
+
+    match = dataset.resolve_food("ÄÖÜ")
+    assert match.confident is True
+    assert [food.key for food, _ in match.candidates] == ["usda:0"]
+
+
+def test_food_record_tokens_are_normalised_like_the_stored_index(tmp_path):
+    """FoodRecord.tokens must agree with the index the writer stored, or the
+    record and the prefilter would describe different foods.
+
+    Mutation-checked: bare tokenise in _match_tokens turns this red —
+    'Crème, brûlée' tokenises to ('cr', 'me', 'br', 'l', 'e') under the ASCII
+    class instead of ('creme', 'brulee')."""
+    import sqlite3
+
+    path = write_named_dataset(str(tmp_path / "rec.sqlite"),
+                               ["Crème, brûlée"])
+    dataset = load_dataset(path)
+
+    record = dataset.food_record("usda:0")
+    conn = sqlite3.connect(path)
+    try:
+        stored = conn.execute(
+            "SELECT tokens FROM food WHERE key = 'usda:0'").fetchone()[0]
+    finally:
+        conn.close()
+
+    assert record.tokens == ("creme", "brulee")
+    assert record.head == ("creme",)
+    assert record.tokens == tuple(stored.split())
+
+
 # --- idempotence and versioning, at the layer that now owns them --------
 
 def build_fixture(path, *, version="v1", retrieved="2026-01-01"):
@@ -685,6 +837,31 @@ def test_a_dataset_built_with_the_old_nutrient_vocabulary_is_refused(tmp_path):
     with pytest.raises(DatasetError) as exc:
         load_dataset(path)
     assert "rebuild" in str(exc.value).lower()
+
+
+def test_a_dataset_stamped_with_the_previous_schema_is_refused(tmp_path):
+    """The schema-4 bump's own guard.
+
+    A v3 file's token index was built by the ASCII-only matcher and it has no
+    name_norm column, so accent-folded queries would silently miss accented
+    names — the exact failure the bump fixes. The version check refuses the
+    file before the structure gate ever runs: loading raises DatasetError,
+    never returns a dataset that would under-match.
+
+    Mutation-checked: reverting SCHEMA_VERSION to 3 turns this red — the file
+    is written stamped 3, the stamp edit becomes a no-op, and the load accepts
+    it instead of refusing (DID NOT RAISE DatasetError).
+    """
+    import sqlite3
+
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(DatasetError):
+        load_dataset(path)
 
 
 def test_a_drifted_layout_yields_one_finding_per_discrepancy(tmp_path):
@@ -1095,10 +1272,11 @@ def test_check_dataset_flags_a_duplicate_food_key(tmp_path):
         "CREATE TABLE food_unkeyed ("
         "  key TEXT NOT NULL, name TEXT NOT NULL, provider TEXT NOT NULL,"
         "  source_id TEXT NOT NULL, data_type TEXT NOT NULL DEFAULT '',"
-        "  tokens TEXT NOT NULL DEFAULT '');"
+        "  tokens TEXT NOT NULL DEFAULT '',"
+        "  name_norm TEXT NOT NULL DEFAULT '');"
         "INSERT INTO food_unkeyed (key, name, provider, source_id, data_type,"
-        " tokens) SELECT key, name, provider, source_id, data_type, tokens"
-        " FROM food;"
+        " tokens, name_norm) SELECT key, name, provider, source_id, data_type,"
+        " tokens, name_norm FROM food;"
         "DROP TABLE food;"
         "ALTER TABLE food_unkeyed RENAME TO food;"
     )

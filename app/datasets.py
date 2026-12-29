@@ -92,7 +92,7 @@ from .rules.household_v1 import (
     wording_note,
 )
 from .rules.household_v1 import CONFIDENCE as AS_IS_CONFIDENCE
-from .units import SCALE_VOLUMES, VOLUME_ML, measure_key, tokenise
+from .units import SCALE_VOLUMES, VOLUME_ML, measure_key, normalise, tokenise
 
 #: Set by a host app that configures through the environment. Checked only when
 #: no explicit path is given — never as a default location.
@@ -120,11 +120,18 @@ _BUNDLED_RESOURCE = "bundled.json"
 #    export and pin foodcore by SHA — so moving the SHA without rebuilding is
 #    the normal way to hit it, not an exotic one. A stored key the reader cannot
 #    name is a schema break whatever the columns say.
+# 4: the matcher folds Unicode. Foods gained `name_norm` — normalise(name), the
+#    needle side of the search LIKE path — and the token index is now built
+#    from normalised names, so a stored 'CRÈME' is found by 'creme'. The
+#    derived columns are computed by ONE function pair (_match_tokens /
+#    normalise); a schema-3 file's index and raw name predate that pairing,
+#    so accent-folded queries would silently miss them. Refused, not
+#    mis-read: rebuild with `python3 -m foodcore.cli build-usda`.
 #
 # This is the single declaration: foodcore.DATASET_SCHEMA_VERSION is derived
 # from here, so a bump changes this literal alone (the ledger test in
 # tests/test_datasets.py proves the two stay coherent).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -146,16 +153,24 @@ CREATE TABLE food (
     source_id TEXT NOT NULL,
     data_type TEXT NOT NULL DEFAULT '',
     -- Search PREFILTER only, never the decision: the singularised tokens of
-    -- `name`, space-padded so LIKE '% tok %' narrows on whole tokens rather
-    -- than substrings. Correctness comes from the Python re-check in
-    -- resolve_food, which is why the padding can be removed without changing
-    -- any answer (only the number of rows examined).
+    -- the NORMALISED `name` (see `_match_tokens`), space-padded so LIKE
+    -- '% tok %' narrows on whole tokens rather than substrings. Correctness
+    -- comes from the Python re-check in resolve_food, which is why the
+    -- padding can be removed without changing any answer (only the number
+    -- of rows examined).
     -- HONEST LIMITATION: a leading wildcard means NO index applies, so this is
     -- a full scan — measured at ~3.5 s for a common token on a 200k-row export.
     -- It is fast enough for the SR-Legacy/Foundation subset these apps import
     -- and too slow for a full branded export; an FTS side-table is the fix when
     -- that day comes. Do not claim this avoids reading the table.
-    tokens    TEXT NOT NULL DEFAULT ''
+    tokens    TEXT NOT NULL DEFAULT '',
+    -- Normalised name for the search LIKE path: `units.normalise(name)` —
+    -- NFKD, combining marks dropped, casefolded, whitespace collapsed. The
+    -- query is normalised the same way before the LIKE, because SQLite's
+    -- lower() folds ASCII only and a stored 'CRÈME' would be invisible to a
+    -- lower-case query. Derived at build, never caller-supplied, exactly
+    -- like `tokens`. Display always uses `name`; this column decides.
+    name_norm TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX food_name ON food (name);
 CREATE INDEX food_source ON food (provider, source_id);
@@ -379,6 +394,21 @@ def assumed_ref(portion: Portion) -> str:
     return f"{portion.source_id}?assumed={portion.qualifier}"
 
 
+def _match_tokens(text: str) -> tuple[str, ...]:
+    """The matcher's ONE tokenisation: ``tokenise(normalise(text))``.
+
+    Every tokenisation in this module that feeds matching goes through here —
+    the stored token index, ``FoodRecord.tokens``/``head``, and both of
+    ``resolve_food``'s sides (query and candidate re-check) — so there is
+    exactly one matching behaviour and the SQL prefilter can never disagree
+    with the Python decision. ``normalise`` (units) accent-folds and
+    casefolds first, so a stored 'CRÈME' is found by 'creme'; for pure-ASCII
+    input this is identical to bare ``tokenise``. ``tokenise`` itself stays
+    ASCII-only because unit parsing depends on it byte-identically.
+    """
+    return tokenise(normalise(text))
+
+
 @dataclass(frozen=True)
 class FoodRecord:
     """A food and its measurements. The thing the engines actually reason over.
@@ -403,11 +433,11 @@ class FoodRecord:
     @property
     def head(self) -> tuple[str, ...]:
         """Tokens before the first comma: USDA's head noun ('Wheat flour')."""
-        return tokenise(self.description.split(",")[0])
+        return _match_tokens(self.description.split(",")[0])
 
     @property
     def tokens(self) -> tuple[str, ...]:
-        return tokenise(self.description)
+        return _match_tokens(self.description)
 
     @property
     def states(self) -> frozenset[str]:
@@ -586,7 +616,7 @@ def _readable(text: str) -> bool:
 def _unasked_state(query: set[str], description: str) -> bool:
     """True when the row says it was transformed and the query did not."""
     asked = query | {"cooked"} if "boiled" in query else query
-    return bool(_TRANSFORMED & set(tokenise(description)) - asked)
+    return bool(_TRANSFORMED & set(_match_tokens(description)) - asked)
 
 
 #: Words that name whose meat it is, as `tokenise` leaves them.
@@ -611,7 +641,7 @@ _WHOLE = frozenset({"raw", "uncooked", "mature"})
 def _is_not_the_plant_one(pair: tuple[str, str], name: str) -> bool:
     """For "pea milk", a row with other milk in it: neither made of peas ("pea
     milk") nor itself a milk ("Milk, chocolate", "Fruit butters, apple")."""
-    words, head = tokenise(name), tokenise(name.split(",")[0])
+    words, head = _match_tokens(name), _match_tokens(name.split(",")[0])
     return (pair not in zip(words, words[1:]) and "".join(pair) not in words
             and pair[1] not in (*head[:1], *head[-1:]))
 
@@ -645,12 +675,12 @@ def _another_food(query: set[str], description: str) -> bool:
     yogurt" is not the soy one)."""
     # In brackets is a note about the first food, not a second one.
     plain = re.sub(r"\([^)]*\)", " ", description)
-    words = set(tokenise(plain))
+    words = set(_match_tokens(plain))
     if (_MEATLESS & words) - query:
         return True
     if (_ADDED_FOODS & words) - query and not _SOY_NAMES & query:
         return True
-    head = tokenise(plain.split(",")[0])
+    head = _match_tokens(plain.split(",")[0])
     joined = {word for i, joint in enumerate(head) if joint in _JOINS
               for word in head[max(0, i - 1) if joint == "and" else 0:i + 2]}
     return bool(joined - _JOINS - query)
@@ -659,12 +689,12 @@ def _another_food(query: set[str], description: str) -> bool:
 def _name_score(q: tuple[str, ...], description: str) -> int:
     """How well a name that contains every token of `q` is named by them."""
     query = set(q)
-    head = set(tokenise(description.split(",")[0]))
+    head = set(_match_tokens(description.split(",")[0]))
     if _another_food(query, description):
         return _SCORE_ANYWHERE
     if query == head:
         return _SCORE_HEAD_EXACT
-    if _unasked_state(query, description) or _another_meat(query, tokenise(description)):
+    if _unasked_state(query, description) or _another_meat(query, _match_tokens(description)):
         return _SCORE_ANYWHERE
     if query <= head:
         return _SCORE_HEAD_SUBSET
@@ -681,7 +711,7 @@ def _names_whole_segments(query: set[str], description: str) -> bool:
     in the first the words are the row's own name parts, in the second they are
     fragments of unrelated phrases.
     """
-    segments = [tokenise(s) for s in _SEGMENT_RE.split(description.lower())]
+    segments = [_match_tokens(s) for s in _SEGMENT_RE.split(description.lower())]
     if segments[0] not in _CATEGORIES and not set(segments[0]) <= query:
         return False
     query = query - {"or"}   # the split drops it from the description too
@@ -690,7 +720,7 @@ def _names_whole_segments(query: set[str], description: str) -> bool:
 
 def _token_index(text: str) -> str:
     """Space-padded token string, so LIKE '% tok %' is a whole-token prefilter."""
-    toks = tokenise(text)
+    toks = _match_tokens(text)
     return f" {' '.join(toks)} " if toks else " "
 
 
@@ -900,7 +930,7 @@ class Dataset:
         it lives in ``resolve_food`` where it can refuse. This returns
         candidates for a human to pick from; it does not decide.
         """
-        needle = (text or "").strip().lower()
+        needle = normalise(text)
         if not needle or not _readable(needle):
             return []
         limit = max(1, int(limit))
@@ -926,8 +956,10 @@ class Dataset:
 
     def _names_containing(self, needle: str, limit: int,
                           ruled_out: Callable[[str], bool] | None) -> list[FoodRow]:
+        # `name_norm` is normalise(name), built at write time; `needle` comes
+        # in already normalised, so SQLite's ASCII-only lower() never decides.
         rows = self._query(
-            _FOOD_ROW_SELECT + " WHERE lower(name) LIKE ? ESCAPE '\\' "
+            _FOOD_ROW_SELECT + " WHERE name_norm LIKE ? ESCAPE '\\' "
             "ORDER BY length(name), name LIMIT ?",
             (f"%{_like_escape(needle)}%", -1 if ruled_out else limit),
         )
@@ -1038,7 +1070,7 @@ class Dataset:
         index) — see the `tokens` column comment for the measured cost and when
         that stops being acceptable.
         """
-        q = tokenise(query) if _readable(query or "") else ()
+        q = _match_tokens(query) if _readable(query or "") else ()
         if not q:
             return FoodMatch(query=query, confident=False, candidates=())
 
@@ -1052,11 +1084,11 @@ class Dataset:
         names = [query, usda_wording(query)] if said else [query]
         for name in names:
             for row in self._rows_with_every_word(name):
-                score = _name_score(tokenise(name), row["name"])
+                score = _name_score(_match_tokens(name), row["name"])
                 if row["key"] not in best or score > best[row["key"]][1]:
                     best[row["key"]] = (row, score)
         scored = sorted(best.values(), key=lambda rs: (
-            -rs[1], len(tokenise(rs[0]["name"])), rs[0]["name"]))
+            -rs[1], len(_match_tokens(rs[0]["name"])), rs[0]["name"]))
 
         # The floor holds for a lone candidate too: being the only row to
         # contain the words is not evidence that the words name it.
@@ -1071,7 +1103,7 @@ class Dataset:
             choices = []   # a small dataset that has just the one
         # A row called exactly that is not the trap that was reviewed.
         if (refused is not None or choices) and source_id is None and all(
-                set(tokenise(row["name"])) != set(tokenise(name))
+                set(_match_tokens(row["name"])) != set(_match_tokens(name))
                 for row, _ in scored for name in names):
             offered = choices or self._usda_foods(refused or ())
             return self._match(query, False, offered, _SCORE_ANYWHERE,
@@ -1096,7 +1128,7 @@ class Dataset:
     def _rows_with_every_word(self, text: str) -> list[sqlite3.Row]:
         """The foods whose name has every token of `text`, except a dairy food
         for a plant one: "almond milk" is not milk chocolate with almonds."""
-        tokens = sorted(set(tokenise(text)))
+        tokens = sorted(set(_match_tokens(text)))
         if not tokens:
             return []
         # The stored index is a prefilter; the name decides.
@@ -1105,7 +1137,7 @@ class Dataset:
             [f"% {_like_escape(t)} %" for t in tokens],
         )
         ruled_out = self._ruled_out(text)
-        return [row for row in rows if set(tokens) <= set(tokenise(row["name"]))
+        return [row for row in rows if set(tokens) <= set(_match_tokens(row["name"]))
                 and not (ruled_out and ruled_out(row["name"]))]
 
     def _ruled_out(self, text: str) -> Callable[[str], bool] | None:
@@ -1132,12 +1164,12 @@ class Dataset:
             return False
         for row in self._query(f"{_FOOD_SELECT} WHERE tokens LIKE ? ESCAPE '\\'",
                                (f"% {_like_escape(word)} %",)):
-            segments = [tokenise(s) for s in row["name"].split(",")]
+            segments = [_match_tokens(s) for s in row["name"].split(",")]
             if segments[0] in (("nut",), ("seed",)) and (word,) in segments[1:2]:
                 return True
             if segments[0] == (word,) and (
                     ("mature", "seed") in segments
-                    or (verdict != "unknown" and _WHOLE & set(tokenise(row["name"])))):
+                    or (verdict != "unknown" and _WHOLE & set(_match_tokens(row["name"])))):
                 return True
         return False
 
@@ -1807,7 +1839,8 @@ def _write(conn: sqlite3.Connection, records: _Records) -> dict[str, int]:
     )
     conn.executemany(
         "INSERT OR REPLACE INTO food (key, name, provider, source_id, data_type, "
-        "tokens) VALUES (:key, :name, :provider, :source_id, :data_type, :tokens)",
+        "tokens, name_norm) VALUES (:key, :name, :provider, :source_id, "
+        ":data_type, :tokens, :name_norm)",
         [_food_row(f) for f in records.foods],
     )
     conn.executemany(
@@ -1840,8 +1873,11 @@ def _write(conn: sqlite3.Connection, records: _Records) -> dict[str, int]:
 
 def _food_row(row: dict[str, Any]) -> dict[str, Any]:
     out = _only(row, _FOOD_REQUIRED, _FOOD_OPTIONAL)
-    # Derived, never caller-supplied: a token index that disagreed with the
-    # name would make a food unfindable with no way to tell from the outside.
+    # Derived, never caller-supplied: a token index or a normalised name that
+    # disagreed with the name would make a food unfindable with no way to tell
+    # from the outside. Both come from the ONE matcher pair (_match_tokens /
+    # normalise) the query side uses, so prefilter and re-check cannot drift.
+    out["name_norm"] = normalise(out["name"])
     out["tokens"] = _token_index(out["name"])
     return out
 
