@@ -107,6 +107,102 @@ LEDGER = [
             "test_convert_and_portion_grams_agree_on_every_food"
         ),
     ),
+    # The Unicode-matching card (forge idea 342; no GitHub PR exists for this
+    # unmerged work, so the rows reference the commit that carries the guards
+    # and schema bump, as repo history identifies it).
+    Regression(
+        pr="18eff3a",
+        idea="idea 342",
+        invariant=(
+            "a stored accented name ('Café') is found by an unaccented query "
+            "('cafe'): search_foods returns its key and resolve_food is "
+            "confident on that one candidate — the fold happens before either "
+            "comparison, never inside SQLite's ASCII-only lower()"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_an_accented_stored_name_is_found_by_an_unaccented_query"
+        ),
+    ),
+    Regression(
+        pr="18eff3a",
+        idea="idea 342",
+        invariant=(
+            "the fold runs in both directions: the query folds too, so an "
+            "accented query ('café') finds and confidently resolves an "
+            "unaccented stored name ('Cafe') through both entry points"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_an_unaccented_stored_name_is_found_by_an_accented_query"
+        ),
+    ),
+    Regression(
+        pr="18eff3a",
+        idea="idea 342",
+        invariant=(
+            "two spellings of one name — 'Cafe' with a combining acute and "
+            "precomposed 'Café' — are the same name to the matcher: each "
+            "spelling finds and confidently resolves the other through "
+            "search_foods and resolve_food"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_a_decomposed_name_matches_its_precomposed_form"
+        ),
+    ),
+    Regression(
+        pr="18eff3a",
+        idea="idea 342",
+        invariant=(
+            "a stored non-ASCII upper-case name ('CRÈME', 'JALAPEÑO') is "
+            "found by a plain lower-case query: needle and stored name fold "
+            "through the one normaliser, so SQLite's lower() never decides"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_uppercase_accented_names_are_found_by_lower_case_queries"
+        ),
+    ),
+    Regression(
+        pr="18eff3a",
+        idea="idea 342",
+        invariant=(
+            "a name with no ASCII letters at all ('ÄÖÜ') is findable by its "
+            "own name: search_foods returns it and resolve_food is confident "
+            "on it"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_a_fully_non_ascii_name_is_findable_by_its_own_name"
+        ),
+    ),
+    Regression(
+        pr="18eff3a",
+        idea="idea 342",
+        invariant=(
+            "FoodRecord.tokens and head fold exactly like the token index the "
+            "writer stored, so the record an engine reasons over and the "
+            "prefilter that found it describe the same food"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_food_record_tokens_are_normalised_like_the_stored_index"
+        ),
+    ),
+    Regression(
+        pr="18eff3a",
+        idea="idea 342",
+        invariant=(
+            "a dataset file stamped with the pre-normaliser schema version is "
+            "refused with DatasetError at load — never silently loaded and "
+            "under-matched"
+        ),
+        guard=(
+            "tests/test_datasets.py::"
+            "test_a_dataset_stamped_with_the_previous_schema_is_refused"
+        ),
+    ),
 ]
 
 # ---------------------------------------------------------------------------

@@ -3,8 +3,14 @@
 `usda-sr-legacy-2018-04.sqlite.gz` — USDA FoodData Central, **SR Legacy, April
 2018 release**, built with `python3 -m foodcore.cli build-usda`.
 
-7,793 foods · 12,323 portion weights · 218,229 nutrient values · 5.7 MB
+7,793 foods · 12,323 portion weights · 218,229 nutrient values · 5.8 MB
 compressed, 23.8 MB expanded.
+
+Schema 4: the derived `food` columns (`tokens`, `name_norm`) are produced by the
+writer's own matcher functions, so an accent-folded query finds an accented
+name. This file was migrated in place from schema 3 — the data rows, portion
+weights and nutrient values are untouched; only the derived columns and the
+version stamp changed. A file stamped 3 or earlier is refused at load instead.
 
 Every nutrient row is keyed by an id declared in `nutrition.NUTRIENTS` — all 31
 of them, with nothing stored under a name the registry has not published. See
@@ -24,7 +30,7 @@ build time makes every build — including a hotfix at 3am — contingent on
 `fdc.nal.usda.gov` answering. Committing it means the build is deterministic,
 reproducible years from now, and works with no network at all.
 
-5.7 MB is the price, up from 2.3 MB when the importer carried only 11 of the
+5.8 MB is the price, up from 2.3 MB when the importer carried only 11 of the
 26 declared nutrients and dropped cholesterol, potassium, the B vitamins and
 every trace mineral on the floor. The extra 3.4 MB buys 143,239 nutrient values
 the export always contained and the build was discarding. It is paid once, in a

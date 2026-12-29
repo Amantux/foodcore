@@ -21,6 +21,7 @@ Pure data and pure functions: no I/O, no clock, no state.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 #: Volume units, in millilitres. US customary — FDC is a US dataset.
 VOLUME_ML = {
@@ -170,6 +171,26 @@ def tokenise(text: str) -> tuple[str, ...]:
     """Lowercase alphanumeric tokens, singularised, order preserved."""
     words = re.findall(r"[a-z0-9%]+", (text or "").lower())
     return tuple(singularise(w) for w in words if w)
+
+
+def normalise(text: str) -> str:
+    """Food-NAME matcher normalisation: accent-fold, casefold, collapse space.
+
+    Distinct from ``tokenise``, which stays ASCII-only because it is the unit
+    parser: ``tokenise`` must keep reading "2 cups", "%" and plain English
+    measures byte-identically forever. This function is the counterpart for
+    food names, where a caller who typed "jalapeño" must match the stored
+    "JALAPEÑO". The matcher composes the two as ``tokenise(normalise(text))``
+    so both sides fold identically.
+
+    Pipeline: NFKD decompose, drop combining marks, casefold, then collapse
+    whitespace runs to single spaces and strip the ends. Punctuation is
+    PRESERVED (unlike ``allergens.normalize_text``): ``search_foods`` matches
+    by substring, so "flour, wheat" must still find "Flour, wheat, white".
+    """
+    folded = unicodedata.normalize("NFKD", text or "")
+    unmarked = "".join(c for c in folded if not unicodedata.combining(c))
+    return " ".join(unmarked.casefold().split())
 
 
 def extract_size(tokens: list[str]) -> str | None:

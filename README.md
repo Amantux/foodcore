@@ -392,6 +392,7 @@ Dataset schema history:
 | 1 | Initial layout. Portions keyed `(food_key, measure)`. |
 | 2 | Portions carry `size`, `qualifier`, `amount`, `seq_num`, `raw_text` and are keyed on all of them, so two preparations of one measure no longer collide; foods carry a token index for `resolve_food`. Rebuild with `build-usda`; a schema-1 file is refused rather than mis-read. |
 | 3 | Nutrient ids became the ones `nutrition.NUTRIENTS` declares (`energy` → `calories`, `fat_total` → `fat`, …). The layout is unchanged, but a schema-2 file is refused: its nutrients would all read as missing. |
+| 4 | Food names fold for matching: `food` gains a derived `name_norm` column (`normalise(name)`) and the token index is built from normalised names, so a stored 'CRÈME' is found by 'creme' — SQLite's `lower()` folds ASCII case only. A schema-3 file is refused: its index predates the matcher/normaliser pairing, so accent-folded queries would silently miss accented names. Rebuild with `build-usda`. |
 
 ### Upgrading an integration from before the consolidation
 
