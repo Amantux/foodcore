@@ -52,7 +52,14 @@ def _assert_read_aloud_clean(text: str) -> None:
     (lambda d: convert(-1, "cup", "ml"), "nonpositive_amount"),
     (lambda d: convert(1, "furlong", "g"), "unknown_unit"),
     (lambda d: convert(1, "cup", "parsec"), "unknown_unit"),
-    (lambda d: convert(1, "cup", "g"), "food_required"),
+    # A bare cup with nothing pinning its region is asked about its REGION
+    # first: the gate runs before the food/grams branch (backlog #65).
+    (lambda d: convert(1, "cup", "g"), "region_required"),
+    (lambda d: convert(1, "pint", "ml"), "region_required"),
+    (lambda d: convert(1, "metric cup", "ml", region="us_legal"),
+     "region_conflict"),
+    (lambda d: convert(1, "pint", "ml", region="metric"), "region_conflict"),
+    (lambda d: convert(1, "cup", "ml", region="mars"), "unknown_region"),
     (lambda d: convert_text("1 can tomatoes", "g", dataset=d), "no_package_size"),
     # "grain" is the fixture's ambiguous cooking word: the refusal must name
     # it plainly and leave the choice to the options, never a score dump.

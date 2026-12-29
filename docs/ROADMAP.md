@@ -41,7 +41,7 @@ to judge once these exist.
 #61 list foods publicly · #60 one dataset loader · #63 decide the parked PRs
 
 **2. Answer more of what people really cook.**
-#66 foods USDA lacks · #64 one unit system · #65 regional cups and pints ·
+#66 foods USDA lacks · #64 one unit system ·
 #73 what size is an egg
 
 **3. Fit the household, and explain the answer.**

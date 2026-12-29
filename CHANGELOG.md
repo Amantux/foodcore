@@ -2,6 +2,75 @@
 
 What a host app will notice. Rule and dataset-schema history is in the README.
 
+## 0.4.0 (2026-12-29)
+
+Everything since `v0.3.2`. Minor rather than patch: volume conversions that
+answered with silent US numbers before now name their region or ask (#65).
+
+### Answers that change
+
+- **A bare cup, pint, quart or gallon is never silently read as US.**
+  `convert` and `convert_text` used to answer "1 pint" with 473.176 mL stamped
+  with the 1959 yard-and-pound citation — true for the pound, silent about
+  pints, and naming no region. An Imperial kitchen reading that as its own pint
+  is a 20% silent error, so the region is now pinned or asked for, on the
+  `qualifier_required` precedent. In priority order: a qualified unit string
+  ("metric cup", "us legal cup", "imperial pint") names its own region; the new
+  `region=` hint pins every bare region-sensitive unit in the call; a food with
+  published volume rows pins US customary, because those rows were read in the
+  region that published them; and when nothing pins it, the call returns
+  `region_required`, naming every figure on the table and offering the regions
+  that define every unit in the call as choices (`kind="region"`). Re-ask
+  through the same entry point with the tapped option's `value` as `region=`.
+- **Which callers' answers change: every host doing a bare cup/pint/quart/gallon
+  volume conversion with no food pin now refuses-with-options instead of
+  returning US numbers.** Foods with published or curated rows are unaffected in
+  value: "1 cup flour" still answers 125 g from its USDA row, and a household
+  default ("1 cup rice") pins US customary the same, because every cup weight in
+  `household_v1` points at a USDA FDC row. **Edibl** (regional grocery labels)
+  and **myMeal** (regional recipes) — host apps in their own repos, simulated by
+  `foodcore.test_contract` — each adopt with one line: pass `region=` once per
+  regional context (label market / recipe origin) and render `region_required`
+  options as a choice. Edibl gets region-correct label conversions, myMeal
+  region-correct recipe conversions, and both stop shipping silently-US numbers
+  to metric and Imperial households.
+- **Volume answers name their region in provenance.** A same-dimension volume
+  answer's `source_id` leads with the region definition its figure is read in
+  (`metric-cooking-cup:metric cup->ml`, `21-cfr-101-9:us legal cup->ml`); a
+  figure read through a published row names the row and the region beside it
+  (`168894#83944+metric-cooking-cup`). A direct published-row answer carries no
+  region segment — grams come from the row itself, exactly as before. Mass,
+  identity and region-neutral pairs keep byte-identical ids.
+- **A metric pint or an Imperial cup is refused plainly, never approximated.**
+  No metric pint exists and no Imperial cup, so those spellings stay
+  unparseable, and `region="metric"` with "pint" is a `region_conflict` refusal
+  — never a silent fallback to a neighbour's value. A region outside the closed
+  vocabulary is `unknown_region`, naming the four valid keys.
+
+### Added
+
+- **Region-qualified volume keys beside the unchanged bare US keys**: "us cup",
+  "us legal cup" (240 mL, 21 CFR 101.9), "metric cup" (250 mL), "us pint",
+  "imperial pint", "us quart", "imperial quart", "us gallon", "imperial
+  gallon". Every figure carries its exact anchor and cited source as data next
+  to the number, and the tests re-derive every anchor in exact arithmetic. The
+  closed region vocabulary (`REGIONS`, `REGION_LABELS`, `UNIT_REGIONS`) lives in
+  `units.py`, and `convert_text` parses the qualified spellings ("2 us legal
+  cups") through the existing normaliser.
+- **`region=` on `convert()` and `convert_text()`**, the `region_required`,
+  `region_conflict` and `unknown_region` refusal reasons, and the `"region"`
+  re-ask kind.
+- **`docs/units.md`**: the region policy — the sourced table with each figure's
+  anchor and citation, the resolution priority, the source-pin rule, and the
+  one-line adoption for each host app.
+
+### Not in this release
+
+- The host apps adopt `region=` in their own repos; until they do, their bare
+  cup/pint/quart/gallon conversions with no food pin refuse with options rather
+  than answering. A household's own measurement winning over the published
+  region is backlog #67.
+
 ## 0.3.2 (2026-12-26)
 
 ### Allergens and diets
