@@ -515,3 +515,32 @@ def test_the_ruleset_is_versioned_and_licensed():
 def test_an_unknown_ruleset_version_is_refused():
     with pytest.raises(ValueError, match="unknown allergen ruleset"):
         screen(["1 onion"], ruleset_version="allergens/1999.1.1")
+
+
+def test_a_long_custom_exclusion_screens_instead_of_raising():
+    """A custom term may be 64 characters, and the engine writes it into the
+    rule id twice (``custom:<term>.custom.<term>``) — 143 characters, which
+    Provenance refuses. The engine composed that id, so it must not raise.
+
+    Mutation-checked 2026-12-25: without bounded_ref in allergens._provenance
+    this raises "provenance source_id must be at most 128 characters".
+    """
+    term = ("cold pressed " * 5)[:55] + "argan oil"
+    assert len(term) == 64
+
+    screening = screen([f"2 tbsp {term}"],
+                       SensitivityProfile(allergens=(), custom_exclusions=(term,)))
+
+    v = screening.verdicts[0]
+    assert v.state is AllergenState.CONTAINS
+    ev = v.evidence[0]
+    # The evidence still names the rule in full; only the citation is shortened.
+    assert ev.rule_id == f"custom:{term}.custom.{term}"
+    assert re.fullmatch(r"rule\(1:[0-9a-f]{12}\)", ev.provenance.source_id)
+
+
+def test_a_rule_id_that_fits_is_cited_verbatim():
+    screening = screen(["1 tbsp chopped coriander"],
+                       SensitivityProfile(allergens=(), custom_exclusions=("coriander",)))
+    ev = screening.verdicts[0].evidence[0]
+    assert ev.provenance.source_id == ev.rule_id == "custom:coriander.custom.coriander"

@@ -12,7 +12,7 @@ in-process.
 import foodcore
 
 dataset = foodcore.load_dataset("/config/mymeal/foodcore.sqlite")
-outcome = dataset.portion_grams("usda:168893", "cup",
+outcome = dataset.portion_grams("usda:168894", "cup",
                                 version=foodcore.rule_version("convert"))
 
 if outcome.resolved:
@@ -21,6 +21,51 @@ if outcome.resolved:
 else:
     print(outcome.reason, outcome.detail)     # "no_portion_data", "…give a weight"
 ```
+
+When the refusal is a *say which* one, the choices come back as data too: the
+host renders the labels, the user taps one, and the **same call** re-asks with
+its `value` — the refusal's answer is one keyword argument away.
+
+```python
+ask = dataset.portion_grams("usda:170000", "cup",
+                            version=foodcore.rule_version("convert"))
+# Unresolved(reason="qualifier_required",
+#            detail="Onions, raw publishes 'cup' only as chopped, sliced — …",
+#            options=(ReaskOption("qualifier", "chopped", "chopped"),
+#                     ReaskOption("qualifier", "sliced", "sliced")))
+
+opt = ask.options[0]                          # the host displays opt.label …
+answer = dataset.portion_grams("usda:170000", "cup",
+                               version=foodcore.rule_version("convert"),
+                               qualifier=opt.value)  # … and sends back opt.value
+# Resolved(160.0, "g", provenance=…) — the same provenance contract as any
+# direct answer; answering a refusal's own question loses nothing
+```
+
+An ambiguous food name loops the same way, except the option `value` is the
+food **key**, so no refusal prose is ever parsed — and `convert_text` takes
+the key straight back:
+
+```python
+from foodcore import convert
+
+got = convert.convert_text("1 cup grain", "g", dataset=dataset)
+# Unresolved(reason="ambiguous_food", options=(
+#     ReaskOption("food", "Rye grain",     "usda:168884"),
+#     ReaskOption("food", "Sorghum grain", "usda:169716"), …))
+
+answer = convert.convert_text("1 cup grain", "g", dataset=dataset,
+                              food_key=got.options[0].value)  # the value IS the key
+# Resolved(169.0, "g", provenance=…) — the same answer the engine gives at
+# the record level:
+#   convert.convert(1, "cup", "g",
+#                   food=dataset.food_record(got.options[0].value),
+#                   dataset=dataset)   # 169.0 g
+```
+
+**Scope and backlog:** [`docs/ROADMAP.md`](docs/ROADMAP.md) says what belongs
+here, what does not (the food diary is parked), and what is wanted next. Read it
+before proposing a feature.
 
 ## The one rule
 
@@ -31,17 +76,19 @@ standing in for unknown.**
 Conflating them is how a nutrition panel quietly lies and how an allergen filter
 calls an unknown food safe, and preventing that is why this package exists.
 `Unresolved` is a legitimate answer, not an error: it carries a machine-readable
-`reason` your code can branch on and a one-sentence `detail` you can show a user.
+`reason` your code can branch on, a one-sentence `detail` you can show a user,
+and — when a choice would fix it — the choices themselves as data in `options`,
+each `value` the exact argument to re-ask with.
 
 ```python
 from foodcore import Provenance, Resolved, Unresolved
 
 Resolved(value=125.0, unit="g", provenance=Provenance(
     source="usda",          # usda | off | foodon | internal
-    source_id="168893",     # FDC id, GTIN, rule id — empty for internal defaults
+    source_id="168894",     # FDC id, GTIN, rule id — empty for internal defaults
     retrieved="2025-04-01", # ISO date of the dataset snapshot
     method="measured",      # measured | declared | calculated | inferred | estimated
-    version="convert/1",    # which rule produced this
+    version="convert/2",    # which rule produced this
     confidence=0.95,        # 0.0–1.0
     license="CC0-1.0",      # CC0-1.0 | ODbL-1.0 | CC-BY-4.0 | internal
 ))
@@ -56,14 +103,31 @@ never be stored and later mistaken for evidence. Both classes are frozen and
 have `to_dict()`, whose `"status"` key (`"resolved"` / `"unresolved"`) is the
 discriminator to serialise and branch on.
 
+`source_id` and `version` are bounded — at most 128 characters, no control
+characters — and constructing a `Provenance` outside that raises `ValueError`.
+That rule is for values you pass in. An id the engines put together themselves
+(`168894#p1`, `calc(usda:1,usda:2)`, a package's label) is cited verbatim when
+it fits and as `<kind>(<count>:<digest>)` — `row(2:74e500084969)` — when it
+would not, so a long id in your data never turns an answer into an exception.
+
 `license` matters downstream: USDA is CC0 (no duties), Open Food Facts is ODbL
 (attribution and share-alike). The licence travels with the value because a host
 app cannot work out its obligations from an aggregate number.
 
+## What the allergen screen does not check
+
+**Mustard, celery and lupin are not checked.** All three must be declared in the
+UK and EU. No verdict covers them, so "no known ingredient identified" says
+nothing about them, and an app used there must tell people so. The allergens that
+are checked are the nine US majors, gluten, sulfites and molluscs.
+
+**"Lactose" is treated as milk**, so lactose-free milk reads `contains` milk.
+
 ## Installing
 
 ```bash
-pip install ./foodcore          # from this checkout
+pip install "foodcore @ git+https://github.com/Amantux/foodcore.git@v0.3.0"
+pip install .                   # from this checkout
 ```
 
 Zero runtime dependencies, and that is a hard rule rather than a current
@@ -79,35 +143,72 @@ Everything else is private and may change without notice.
 
 | Name | What it is |
 |---|---|
-| `Provenance`, `Resolved`, `Unresolved`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate |
+| `Provenance`, `Resolved`, `Unresolved`, `ReaskOption`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate. An `Unresolved` may carry `options`: the published choices as a tuple of `ReaskOption(kind, label, value)`, each `value` the exact argument to pass back to re-ask (`kind` is `"qualifier"`, `"size"`, or `"food"`) |
 | `VocabularyError`, `SOURCES`, `METHODS`, `LICENSES` | the closed vocabularies and the error raised on a violation |
 | `load_dataset(path=None, *, allow_minimal=True)` | open the reference dataset (see below) |
-| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)` → `FoodRecord`; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
+| `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)`, `food_by_source_id(id)` → `FoodRecord` or None; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
 | `FoodRow` | `key`, `name`, `provider`, `source_id` — a **candidate**, without measurements. What `search_foods` returns |
-| `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
+| `FoodRecord` | a food **with** its `portions` and `nutrients`, plus `head` / `tokens` / `states` and the selection helpers `portion(measure, size=None, *, qualifier=None)`, `sized_portions`, `qualified_portions`, `volume_portion`. What the engines take |
 | `Portion` | one measured portion: `measure`, `size`, `qualifier`, `amount`, `gram_weight`, `grams_per_unit`, `method`, `confidence`, `source_id`, `raw_text` |
-| `FoodMatch` | `query`, `confident`, `candidates` → `((FoodRecord, score), …)`, `food` (None unless confident), `describe(limit)` |
+| `FoodMatch` | `query`, `confident`, `convention`, `candidates` → `((FoodRecord, score), …)`, `food` (None unless confident), `describe(limit)` |
 | `SourceRecord` | one dataset snapshot as **plain frozen data**: provider, dataset version, retrieved date, licence, record count, notes. `to_dict()` / `from_dict()`, and `provenance(...)` to mint a `Provenance` that cannot disagree with the snapshot it came from |
 | `build_dataset(out_path, *, sources, foods, portions, nutrients)` | write a dataset file (used by the CLI, tests, and any host with a source foodcore has no adapter for). Returns row counts **counted from the finished file**, so rows that collapsed on a primary key are reported as one — compare them against what you passed in. Raises `DatasetError` for a bad destination, `ValueError` for a bad row |
+| `check_dataset(path=None)`, `Finding` | validate a dataset file: one `Finding(rule_id, detail)` per problem, empty when clean. The `check` command prints the same list |
 | `rule_version(kind)`, `RULE_EPOCH`, `__version__`, `DATASET_SCHEMA_VERSION` | versioning (see below) |
 | `foodcore.convert`, `.nutrition`, `.allergens`, `.dietary` | the engines, imported lazily so `import foodcore` works without them |
-| `verify_export_token(store, token, payload_digest, now, key)` | the host-facing gate (see below): verify an export token and spend it. Returns one of `OK` / `EXPIRED` / `INVALID` / `REVOKED`; malformed input raises `ExportTokenError` (parent of `MalformedTokenError`) — never a silent accept |
-| `TokenStore`, `TokenStoreError` | the single-use export-token store: its own SQLite file, `issue` / `verify` / `revoke` / `state` |
-| `full_delete`, `FullDeleteReceipt`, `token_fingerprint` | the full-delete sweep and its host-visible receipt, fingerprinted and never double-counting |
-| `OK`, `EXPIRED`, `INVALID`, `REVOKED` | the four-word status vocabulary the gate returns, and nothing else |
-| `redact_secrets`, `REDACTED` | scrub token material, digests, and nonces out of anything you log |
+
+From the engines and rules, these names are public. Edibl or myMeal calls each of
+them, and `foodcore.test_contract` calls each one too:
+
+| Module | Public names |
+|---|---|
+| `foodcore.convert` | `convert`, `convert_text`, `PackageSize` |
+| `foodcore.rules.household_v1` | `household_source_id` |
+| `foodcore.nutrition` | `compute_recipe`, `RecipeInput`, `RecipeLine`, `RecipeNutrition`, `Composition`, `NutrientAmount`, `NUTRIENTS`, `ALGORITHM_VERSION`, `BASIS_COOKED`, `BASIS_UNSPECIFIED`, `weakest_method` |
+| `foodcore.allergens` | `screen`, `screen_text`, `allergen_ruleset`, `SensitivityProfile`, `IngredientRef`, `AvoidancePolicy`, `AllergenState`, `AllergenVerdict`, `Evidence` |
+| `foodcore.dietary` | `screen_diets`, `DietPolicy`, `DietEvidence` |
+
+An answer that assumed a state (heavy cream "fluid", powdered sugar "unsifted")
+has `?assumed=<state>` in `provenance.source_id`, and only those do. That marker
+is public: it is how a host accepts these without accepting every `inferred`
+answer.
 
 Two ways to get from a name to a food, and they are not interchangeable:
 
-* **`search_foods(text)`** decides nothing. Substring match, shortest name
-  first — candidates for a human to pick from.
+* **`search_foods(text)`** decides nothing: candidates for a human to pick from.
+  The reviewed foods for a listed cooking word come first, then names containing
+  the text, shortest first. When there are none, or the word is British, names
+  containing all its words in any order follow. A comma means USDA's own wording,
+  matched only as written.
 * **`resolve_food(text)`** applies the confidence-tiered policy and **refuses
   rather than guesses**. Candidates must contain *every* token of the query;
-  a match is confident only when it is a dataset key, a provider id, the lone
-  result, or beats the runner-up by a wide margin. So `"rice"` comes back
-  `confident=False` with raw rice and cooked rice as candidates (185 g vs 158 g
-  per cup), while `"cooked rice"` resolves. Check `confident` before using
-  `.food`; show `describe()` when you cannot.
+  a match is confident only when it is a dataset key, a provider id, or its
+  words name the food and beat the runner-up by a wide margin. Being the only
+  row that contains the words is not enough: "whole oats" appears only in a
+  branded breakfast cereal, and comes back as a candidate, not an answer. Check
+  `confident` before using `.food`; show `describe()` when you cannot.
+
+  Reviewed tables in `foodcore.rules.household_v1` come first. A British word is
+  read as USDA's (`"courgette"` as `"zucchini"`) and every other word is kept, so
+  `"soya milk"` finds soymilk or nothing, never cow's milk. A listed
+  cooking word names its usual food: `"flour"` is white wheat flour. Unless the
+  matcher had picked that row by itself, the match carries the reason in
+  `convention`, and the alternatives stay in `candidates`. **The weight is
+  measured but the choice of food is assumed**, so show `convention` where the
+  difference matters, or treat a match that has one as unconfirmed.
+  (`convert_text` stamps such answers `inferred`, confidence 0.6; `convert` only
+  sees the food you pass it.) A listed trap, such as `"boiled chicken"`, which
+  only chicken feet match, is never confident. Neither is a word that names
+  several foods (`"biscuit"`, `"bacon"`): the likely ones are offered first.
+
+  Some words have a usual meaning in a recipe but do not say what a stored
+  product is: `"rice"`, `"oats"`, `"lentils"` and `"quinoa"` may be cooked,
+  `"oil"`, `"cream"` and `"yogurt"` may be another kind, and `"cornflour"` may be
+  cornstarch or the milled grain. They stay
+  `confident=False` with the usual row as the first candidate and `convention`
+  set, and `convert_text` uses that row, so `"1 cup rice"` still converts. Any
+  other grain or pulse that matches a raw or dry row without saying so
+  (`"red lentils"`) is treated the same.
 
 `FoodRow` vs `FoodRecord` is a real distinction, not duplication: a `FoodRecord`
 whose `portions` is empty means *this food publishes no portions*, and a
@@ -157,7 +258,10 @@ avoid. One file gives random access without loading the dataset, lives in the
 host's own data dir, is backed up with everything else — and `sqlite3` is in the
 standard library, so it costs no dependency.
 
-**The bulk dataset is never committed.** Build it on the host:
+**The package ships one real dataset**, gzipped: USDA SR Legacy, April 2018, at
+`foodcore/data/usda-sr-legacy-2018-04.sqlite.gz` (see `foodcore/data/DATASET.md`).
+It is never loaded implicitly: expand it into a directory your app owns and pass
+that path. To use a newer export instead, build it on the host:
 
 ```bash
 python3 -m foodcore.cli build-usda \
@@ -175,15 +279,30 @@ unmapped — nothing is dropped silently, and that report is stored on the
 snapshot's `SourceRecord.notes` so months later you can still see what the
 dataset does *not* contain.
 
+Before pointing a host at a dataset file, validate it:
+
+```bash
+python3 -m foodcore.cli check --dataset /config/mymeal/foodcore.sqlite
+```
+
+`check` runs the conformance rules over the file — the layout the schema
+declares, then the content rules — each finding carrying a stable id
+(`structure`, `food_key_format`, `nutrient_undeclared`, …). It resolves the
+dataset exactly like `info` does (explicit path → `$FOODCORE_DATASET` → the
+bundled minimal file), prints one line per finding, and exits 0 when the file
+is clean, 1 when any finding exists.
+
 **Ambiguity is refused, one layer down.** `portion_grams` applies the same
 refuse-rather-than-fabricate rule the conversion engine does, so it has three
-failure reasons, not one — branch on all of them:
+failure reasons, not one — and `convert_text`'s food matcher adds a fourth when
+a name matches several distinct foods. Branch on all of them:
 
 | `reason` | Means |
 |---|---|
-| `qualifier_required` | the food publishes this measure only *prepared*, and the variants disagree materially (onion `cup, chopped` 160 g vs `cup, sliced` 115 g). `detail` names them; `food_record(key).qualified_portions(measure)` enumerates them so you can offer the choice |
-| `size_required` | published only by size (small/medium/large). `sized_portions(measure)` enumerates them |
+| `qualifier_required` | the food publishes this measure only *prepared*, and no as-is state is known for it (onion `cup, chopped` 160 g vs `cup, sliced` 115 g). `options` carry the variants as `ReaskOption`s — `value` the exact `qualifier=` to re-ask with; `food_record(key).qualified_portions(measure)` is the deeper enumeration |
+| `size_required` | published only by size (small/medium/large). `options` carry the sizes a re-ask can answer — `value` the exact `size=`; `sized_portions(measure)` enumerates the published ones |
 | `no_portion_data` | genuinely absent from the dataset |
+| `ambiguous_food` | `convert_text`'s matcher found several distinct foods and refused to pick. `options` carry the candidates; each `value` is the food key you can hand to `food_record(key)`, `portion_grams(key, …)` — or straight back to `convert_text(..., food_key=key)`, which finishes the conversion in one call. A key in no dataset refuses `unknown_food` naming the key, never a fallback to the text |
 
 There is deliberately **no spread threshold**. A food either publishes an
 unqualified row for the measure or it does not; inventing "refuse only if they
@@ -226,109 +345,42 @@ returns `Unresolved("qualifier_required")` and names the choices.
 registry in your own schema, map `to_dict()` into your table; if you don't, ignore
 it. An ORM base class here would drag SQLAlchemy into every consumer.
 
-## Export tokens: the host-facing contract
-
-A host that hands an export to another process — a sync, a backup a consumer
-picks up later, a handoff between its own services — proves *this payload may
-be read, until this moment* with an opaque token, and **verifies the token
-before trusting the export**. The token carries no payload and not even its
-digest: both are bound through a host-keyed HMAC, so a token can be passed
-around, logged, and lost without leaking what it stands for. The store file
-never holds a bearer token either — only the nonce and digest it needs to
-check the binding — so a copy of it cannot mint or replay an export.
-
-```python
-import foodcore
-
-# Once per host: the token store is its own SQLite file, kept separate from
-# the read-only reference dataset — token state must survive dataset rebuilds.
-store = foodcore.TokenStore("/config/mymeal/export-tokens.sqlite")
-host_key = ...        # bytes; only your side holds it
-payload_digest = ...  # sha256 hex of the export payload
-nonce = ...           # unique per token
-
-# Export side: mint a token standing in for the payload you are exporting.
-token = store.issue(payload_digest, expires_at, nonce, host_key)
-
-# Verify side: BEFORE trusting the export, spend the token.
-status = foodcore.verify_export_token(store, token, payload_digest, now, host_key)
-if status != foodcore.OK:
-    refuse_the_export(status)
-```
-
-**`verify_export_token` never silently accepts.** It returns one of four
-words, and `ok` means the MAC, the digest binding, the expiry window (with a
-bounded 60-second clock tolerance), and the store's single-use state all
-checked out:
-
-| status | means |
-|---|---|
-| `foodcore.OK` | genuine, bound to this payload, unexpired, and now spent — trust the export, once |
-| `foodcore.EXPIRED` | past `expires_at` plus the clock tolerance |
-| `foodcore.INVALID` | not genuine, not bound to this payload, or never recorded in this store |
-| `foodcore.REVOKED` | already spent or revoked — a replay, never a second trust |
-
-Malformed input raises instead of returning: a string that is not a token
-raises `MalformedTokenError`, and broken arguments (a non-string token, a
-non-finite clock, an empty key or digest) raise `ExportTokenError` — its
-parent, so one `except ExportTokenError` covers every refusal.
-`tests/test_export_contract.py` pins the no-silent-accept guarantee as a
-matrix: wrong key, wrong digest, tampered segments, another store's token,
-replays, and garbage all come back refused, and the one input allowed to open
-the gate opens it exactly once.
-
-Tokens are **single-use**: the first successful verify spends the token
-(`issued` → `consumed`), so a replayed export comes back `revoked` no matter
-how many times or how late it is tried. A spent token replayed *after* its
-expiry refuses as `expired` — the stateless layer owns the clock — but the row
-keeps its `consumed` state: terminal states are never rewritten, so the spend
-is never forgotten. The refusal is the guarantee; the row is the record.
-
-The store honours only tokens it issued itself, so issuing and verifying share
-the host's store file and key — across threads and across processes, because
-state is written as it happens, but never with another host's store. A host
-full delete sweeps every outstanding token in one atomic pass:
-`full_delete(store)` returns a `FullDeleteReceipt` carrying the count and the
-killed tokens identified by one-way fingerprint (`token_fingerprint(nonce)`),
-never by token material. Consumed, revoked, and expired rows are terminal and
-never double-counted, so a second delete counts nothing.
-
-A token **is a credential**, so scrub anything you log around the path:
-`foodcore.redact_secrets(text, [token, payload_digest, nonce])` replaces every
-occurrence — longest first, so no overlapping tail survives — with the stable
-`[redacted]` placeholder. The receipt, the fingerprints, and every error
-message are already free of bearer material; the store file is the host's own
-to keep.
-
-## The diary
-
-The household food diary (`app/diary/`) is the user's own log of what was eaten,
-and with what. It follows the same layering rule as the reference data: a private
-persistence module owns the SQLite file and the schema, a versioned entry
-contract decides what an entry *is*, and a single store facade is the surface
-callers use.
-
-**All diary reads and writes go through `app/diary/store.py`. Never import
-`app/diary/persistence.py` elsewhere — it is private. Future diary features
-(export tokens, receipts, re-log, favourites) import the store.**
-
 ## Versioning
 
 - `foodcore.__version__` — the package version.
 - `foodcore.RULE_EPOCH` — the number in every `Provenance.version` string.
-  `rule_version("convert")` → `"convert/1"`. Use it instead of hardcoding the
+  `rule_version("convert")` → `"convert/2"`. Use it instead of hardcoding the
   string, so the whole package moves together and a host app can tell which
   foodcore computed a value it stored. It is **not** the package version: a
   patch release must not invalidate stored provenance. Bump it only when an
   algorithm's *output* changes, and note the change here.
 - `foodcore.DATASET_SCHEMA_VERSION` — the dataset file layout. A `Dataset`
-  refuses to open a file from a *future* schema rather than mis-reading it.
+  refuses to open a file from any *other* schema rather than mis-reading it.
+
+Releases are listed in `CHANGELOG.md`. A pushed `v*` tag is checked against the
+version in `pyproject.toml` (`.github/workflows/release-tag.yml`); the check runs
+after the push, so wait for it before pinning a new tag. A tag placed on a
+commit from before 0.3.0 is not checked: that commit has no such workflow.
+
+### Contract tests
+
+`foodcore/test_contract.py` ships in the package. A host runs it against the
+version it has installed, without a foodcore checkout:
+
+```bash
+python -m pytest --pyargs foodcore.test_contract
+```
+
+It covers what a host would break on: stored food ids still name the same food,
+common units convert, under-specified measures refuse with usable choices, and
+nothing found is never reported as clearance.
 
 ### Rule history
 
 | Epoch | What changed |
 |---|---|
 | 1 | Initial release. |
+| 2 | `convert`: a measure the dataset publishes only prepared ("cup, sifted" / "cup, unsifted") refuses with `qualifier_required` in both directions, as `portion_grams` always did, instead of deriving a figure from another measure. Both now assume the state before a kitchen step for three foods (powdered sugar unsifted, whipping creams fluid), at confidence 0.6, method `inferred`, with `?assumed=unsifted` in `source_id`. A density comes from the published measure nearest the one asked for (millilitres, litres and fluid ounces keep the largest). `resolve_food`: a lone candidate must clear the same evidence floor as any other, and reviewed cooking words and traps are applied first. Nutrition, allergen and dietary output is unchanged; the epoch is shared. |
 
 Dataset schema history:
 
@@ -336,6 +388,7 @@ Dataset schema history:
 |---|---|
 | 1 | Initial layout. Portions keyed `(food_key, measure)`. |
 | 2 | Portions carry `size`, `qualifier`, `amount`, `seq_num`, `raw_text` and are keyed on all of them, so two preparations of one measure no longer collide; foods carry a token index for `resolve_food`. Rebuild with `build-usda`; a schema-1 file is refused rather than mis-read. |
+| 3 | Nutrient ids became the ones `nutrition.NUTRIENTS` declares (`energy` → `calories`, `fat_total` → `fat`, …). The layout is unchanged, but a schema-2 file is refused: its nutrients would all read as missing. |
 
 ### Upgrading an integration from before the consolidation
 
@@ -346,12 +399,26 @@ Dataset schema history:
   `no_portion_data` as the only failure will now see `qualifier_required` /
   `size_required` for foods that previously returned a single confident —
   and sometimes 39% wrong — number.
+- **The say-which refusals carry the choices that fix them as data.** Beside
+  `reason` and `detail`, `Unresolved.options` lists the published choices as
+  `ReaskOption`s: render `label`, re-ask with `value` — `qualifier=` / `size=`
+  back into `portion_grams`, `qualifier=` into `convert_text` / `convert`, or a
+  food key into `food_record` / `convert_text(..., food_key=key)`. `to_dict()`
+  adds the `options` key only when there are choices to offer.
 - **`convert(..., food=…)` takes a `FoodRecord`**, from `food_record(key)` or
   `resolve_food(text).food`. `Dataset.food(key)` still returns a `FoodRow`.
+- **`convert_text` and `convert` take `qualifier=`** (and `convert` also takes
+  `size=`), and `convert_text` takes `food_key=`: a say-which refusal re-asks
+  through the same entry point that refused it — `qualifier=` answers
+  `qualifier_required`, `food_key=` answers `ambiguous_food` with the tapped
+  option's key (a key in no dataset refuses `unknown_food` naming the key).
+  `convert_text` needs no size parameter — in free text the size is part of
+  the sentence ("3 small onions").
 - **`build_dataset` is stricter**: every portion row needs a non-empty
   `source_id` (it is part of the portion key) and `amount > 0`.
-- Unchanged: `load_dataset`, `Resolved` / `Unresolved` / `Provenance`,
-  `convert_text(text, to_unit, *, dataset)`, `rule_version`, `SourceRecord`.
+- Unchanged: `load_dataset`, `rule_version`, `SourceRecord`, and the
+  `Provenance` / `Resolved` / `Unresolved` contract — `options` defaults to
+  empty, so existing constructions and `to_dict()` consumers are unaffected.
 
 ## Extraction
 
@@ -359,12 +426,6 @@ Lifting this directory into its own repository must not change one import line:
 there are no imports reaching into a host app, no absolute paths outside the
 package, and all intra-package imports are relative. `tests/test_package.py`
 enforces that structurally, including for modules added later.
-
-## Documentation
-
-- [Accessibility acceptance checklist — quick actions](docs/a11y-quick-actions.md):
-  the single source of truth for the one-tap **edit / undo / re-log** quick actions
-  (the ideas 9 / 16 flows). Implementation PRs for those flows must satisfy it.
 
 ## Development
 
@@ -381,21 +442,24 @@ A fix card for an existing PR closes only when its row's guard in tests/test_reg
 foodcore already installed on the machine cannot shadow the checkout and leave
 you testing code you are not editing.
 
-### The install acceptance test
+### The install acceptance test (CI: `installed-artifact`)
 
 The checkout suite cannot see packaging defects: a subpackage missing from
-`pyproject.toml`'s `packages` list is right there on disk and only vanishes from
-an installed wheel. Run this before calling any foodcore change done:
+`pyproject.toml`'s `packages` list is right there on disk and only vanishes
+from an installed wheel, and the reference dataset is package DATA that a
+pyproject edit can silently drop. Running the suite from the checkout cannot
+see them either way — the `conftest.py` shim above makes the source tree
+answer for `import foodcore`, so even a pytest run with a wheel installed
+still tests the tree, not the artifact.
 
-```bash
-python3 -m venv /tmp/fc && /tmp/fc/bin/pip -q install ./foodcore
-/tmp/fc/bin/python - <<'EOF'
-import importlib, foodcore
-for banned in ("flask", "sqlalchemy", "alembic"):
-    assert importlib.util.find_spec(banned) is None, banned
-for sub in ("datasets", "units", "cli", "sources.usda", "rules.allergens_v1"):
-    importlib.import_module(f"foodcore.{sub}")
-d = foodcore.load_dataset()                       # bundled fallback
-print(d.portion_grams("internal:water", "cup", version=foodcore.rule_version("convert")))
-EOF
-```
+So CI verifies the artifact the hosts actually consume, in a job separate
+from the checkout suite: `python -m build` produces the wheel and sdist,
+`wheelcheck/check_wheel.py` inspects them against the tree (the dataset
+shipped at full size, every subpackage present, no top-level `app/`
+entries, `foodcore` the only console script), the wheel goes into a fresh
+venv whose `pip freeze` must show only pip/setuptools/wheel before pytest is
+even installed, and
+`wheelcheck/test_wheel.py` then runs from outside the checkout with the
+checkout off `sys.path` — zero skips by construction, so a wheel that cannot
+load its bundled dataset fails the job. See `wheelcheck/README.md` for the
+local recipe; run it before calling any packaging-affecting change done.

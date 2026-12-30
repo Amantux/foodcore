@@ -3,17 +3,21 @@ its ENFORCEMENT is tested, not just its happy path. Each rejection test would
 pass vacuously if the guard were removed, so they assert the raise explicitly.
 """
 import dataclasses
+import re
 
 import pytest
 
 from foodcore.provenance import (
     LICENSES,
     METHODS,
+    REASK_KINDS,
     SOURCES,
     Provenance,
+    ReaskOption,
     Resolved,
     Unresolved,
     VocabularyError,
+    bounded_ref,
 )
 
 
@@ -116,6 +120,42 @@ def test_source_id_over_length_is_rejected():
         prov(source_id="x" * 129)
 
 
+# --- ids the engine composes itself ---------------------------------------
+# The bound above is for what a caller passes in. The engines also build ids
+# out of data, and route those through bounded_ref so that an id nobody passed
+# cannot make a Resolved | Unresolved function raise. The tests above are the
+# other half of the contract: bounded_ref is not a way round them.
+
+def test_an_engine_ref_that_already_fits_is_returned_unchanged():
+    assert bounded_ref("168894#p1", "row", 2) == "168894#p1"
+    assert bounded_ref("x" * 128, "row") == "x" * 128
+    assert bounded_ref("", "row") == ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["x" * 129, "Chopped\ttomatoes", "0001234\n", "a\x00b", "a\x7fb", "a\x9fb",
+     "\ud800" * 129],
+)
+def test_an_engine_ref_provenance_would_refuse_becomes_kind_count_and_digest(value):
+    got = bounded_ref(value, "row", 2)
+    assert re.fullmatch(r"row\(2:[0-9a-f]{12}\)", got)
+    # The point of it: Provenance takes the result in either bounded field.
+    assert prov(source_id=got).source_id == got
+    assert prov(version=got).version == got
+
+
+def test_an_engine_ref_digest_is_stable_and_distinct_per_value():
+    # Pinned: a stored id must mean the same thing in the next release.
+    assert bounded_ref("x" * 129, "row") == "row(1:0ec9eb33e745)"
+    assert bounded_ref("x" * 129, "row") != bounded_ref("x" * 130, "row")
+
+
+def test_an_engine_ref_can_leave_room_for_a_readable_suffix():
+    assert bounded_ref("x" * 100, "id", room=100) == "x" * 100
+    assert re.fullmatch(r"id\(1:[0-9a-f]{12}\)", bounded_ref("x" * 101, "id", room=100))
+
+
 @pytest.mark.parametrize(
     "bad",
     ["convert/1\n", "convert/1\r", "convert/1\x00", "convert/1\x7f", "convert/1\x85"],
@@ -206,6 +246,81 @@ def test_status_discriminates_without_inspecting_keys():
     assert resolved.resolved is True
     assert unresolved.to_dict()["status"] == "unresolved"
     assert unresolved.resolved is False
+
+
+# --- ReaskOption: a refusal can carry the choices that would fix it -------
+
+def test_every_declared_reask_kind_is_accepted():
+    for kind in REASK_KINDS:
+        assert ReaskOption(kind=kind, label="l", value="v").kind == kind
+
+
+def test_reask_option_round_trips_to_dict():
+    opt = ReaskOption(kind="size", label="1 cup, chopped", value="cup, chopped")
+    assert opt.to_dict() == {
+        "kind": "size",
+        "label": "1 cup, chopped",
+        "value": "cup, chopped",
+    }
+
+
+def test_reask_option_is_frozen():
+    # A published choice describes something the dataset already decided;
+    # mutating one after the fact is always a bug.
+    opt = ReaskOption(kind="food", label="Tomato", value="usda:170000")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        opt.value = "usda:99999"
+
+
+@pytest.mark.parametrize("bad", ["", "   "])
+def test_reask_option_requires_a_label(bad):
+    # The label is what the host displays for the choice; an unlabelled
+    # option can be sent but not shown, so it is not an option.
+    with pytest.raises(ValueError):
+        ReaskOption(kind="size", label=bad, value="cup")
+
+
+@pytest.mark.parametrize("bad", ["", "   "])
+def test_reask_option_requires_a_value(bad):
+    # The value is the exact argument the caller passes back to re-ask;
+    # without it the choice can be displayed but not acted on.
+    with pytest.raises(ValueError):
+        ReaskOption(kind="qualifier", label="chopped", value=bad)
+
+
+@pytest.mark.parametrize("bad", ["volume", "", None, 42])
+def test_unknown_reask_kind_is_rejected(bad):
+    # A kind outside the closed set would let a refusal offer a choice no
+    # engine accepts back. VocabularyError IS a ValueError, so callers can
+    # branch on either.
+    with pytest.raises(ValueError):
+        ReaskOption(kind=bad, label="l", value="v")
+
+
+def test_unresolved_options_default_to_empty_and_stay_out_of_the_dict():
+    u = Unresolved(reason="r", detail="d")
+    assert u.options == ()
+    # Additive contract: a refusal with no published choices must serialize
+    # exactly as it always has, or existing dict consumers see a new key.
+    assert "options" not in u.to_dict()
+
+
+def test_unresolved_carries_options_in_order_through_to_dict():
+    first = ReaskOption(kind="qualifier", label="chopped", value="chopped")
+    second = ReaskOption(kind="size", label="1 cup", value="cup")
+    u = Unresolved(
+        reason="no_portion_data",
+        detail="Say which cup.",
+        options=(first, second),
+    )
+    assert u.to_dict()["options"] == [first.to_dict(), second.to_dict()]
+
+
+def test_unresolved_options_must_be_reask_options():
+    # MUTATION GUARD. Options are data a host acts on; free text or dicts
+    # here would put the guess back where the contract removed it.
+    with pytest.raises(ValueError):
+        Unresolved(reason="r", detail="d", options=("chopped",))
 
 
 # --- licences compose; the vocabulary stays closed -------------------------

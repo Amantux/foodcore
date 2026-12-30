@@ -23,6 +23,7 @@ already happened, so mutating one is always a bug.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any, Union
 
@@ -48,6 +49,11 @@ METHODS = frozenset({"measured", "declared", "calculated", "inferred", "estimate
 #: the licence has to travel WITH the value — a downstream app cannot work out
 #: its attribution obligations from an aggregate number.
 LICENSES = frozenset({"CC0-1.0", "ODbL-1.0", "CC-BY-4.0", "internal"})
+
+#: What kind of thing a ``ReaskOption`` offers. ``qualifier`` and ``size``
+#: narrow a portion the dataset already knows; ``food`` picks between foods.
+#: Closed so a refusal can never offer a choice no engine accepts back.
+REASK_KINDS = frozenset({"qualifier", "size", "food"})
 
 
 class VocabularyError(ValueError):
@@ -100,9 +106,41 @@ def _reject_control_characters(value: str, field: str) -> None:
     A newline or escape inside a version or source id would corrupt fingerprints,
     stored keys and log lines, so construction fails loudly instead.
     """
-    for ch in value:
-        if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F:
-            raise ValueError(f"provenance {field} {value!r} contains a control character")
+    if _has_control_character(value):
+        raise ValueError(f"provenance {field} {value!r} contains a control character")
+
+
+def _has_control_character(value: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value)
+
+
+def bounded_ref(value: str, kind: str, parts: int = 1, *,
+                room: int = MAX_PROVENANCE_FIELD_LEN) -> str:
+    """An id or version the ENGINE put together, in a form ``Provenance`` takes.
+
+    The bound and the control-character refusal on ``Provenance`` exist for
+    what a caller hands in. But the engines also build ids of their own out of
+    data — ``food#portion``, ``a+b``, ``calc(...)``, a package's label, a joined
+    version — and those can break the same rules with nobody having passed a
+    bad value. An engine that promises ``Resolved | Unresolved`` must not raise
+    because of an id it chose itself, so every such id goes through here.
+
+    ``value`` comes back unchanged whenever it is inside the bound and free of
+    control characters, which keeps every id that was already valid exactly
+    what it was. Otherwise it becomes ``<kind>(<parts>:<digest>)``: what sort of id it was, how many
+    members it had, and the first 12 hex digits of the SHA-256 of the id that
+    did not fit — stable, short, and still distinct per input. It is a name for
+    the value, not a way back to it.
+
+    ``room`` is for a caller that appends a suffix it wants kept readable.
+
+    This is NOT a way round ``Provenance`` validation: a caller constructing a
+    ``Provenance`` directly is still refused.
+    """
+    if len(value) <= room and not _has_control_character(value):
+        return value
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return f"{kind}({parts}:{digest})"
 
 
 # --------------------------------------------------------------------------
@@ -216,9 +254,52 @@ class Resolved:    # a value we can stand behind
 
 
 @dataclass(frozen=True)
+class ReaskOption:  # one published choice a caller can pass back to re-ask with
+    """A choice an ``Unresolved`` publishes, as data rather than prose.
+
+    ``kind`` says what is being chosen from (a closed set, ``REASK_KINDS``);
+    ``label`` is the text a host displays for it; ``value`` is the exact
+    argument the caller passes back to the API — the published qualifier
+    string, a portion size, or a food key like ``"usda:170000"``. Display
+    text and machine value are separate fields on purpose: a host may show a
+    friendlier label than the value it sends back.
+    """
+
+    kind: str       # "qualifier" | "size" | "food"
+    label: str      # human display text, e.g. "1 cup, chopped"
+    value: str      # the exact argument to re-ask with, e.g. "usda:170000"
+
+    def __post_init__(self) -> None:
+        _require(self.kind, REASK_KINDS, "kind")
+        if not str(self.label).strip():
+            raise ValueError(
+                "ReaskOption requires a label: it is what the host displays "
+                "for the choice, and an unlabelled option cannot be shown"
+            )
+        if not str(self.value).strip():
+            raise ValueError(
+                "ReaskOption requires a value: it is the exact argument the "
+                "caller passes back to re-ask, and without it the choice "
+                "cannot be acted on"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "label": self.label, "value": self.value}
+
+
+@dataclass(frozen=True)
 class Unresolved:  # refusing to fabricate — NOT an error, a legitimate answer
+    """A refusal, optionally carrying the choices that would fix it.
+
+    ``options`` turns "detail says what would fix it" into data: the published
+    choices, each ``value`` being the exact argument to re-ask with. Absent
+    when the dataset publishes no choice — a refusal is never required to
+    offer one, and ``detail`` remains the human-readable fallback either way.
+    """
+
     reason: str    # machine-readable code, e.g. "no_portion_data"
     detail: str    # one human sentence explaining what would fix it
+    options: tuple[ReaskOption, ...] = ()
 
     def __post_init__(self) -> None:
         if not str(self.reason).strip():
@@ -231,13 +312,28 @@ class Unresolved:  # refusing to fabricate — NOT an error, a legitimate answer
                 "Unresolved requires a human-readable detail saying what would fix "
                 "it; a bare refusal is not actionable"
             )
+        for opt in self.options:
+            if not isinstance(opt, ReaskOption):
+                raise ValueError(
+                    "Unresolved.options must contain ReaskOption values: a "
+                    "refusal's choices are data a host acts on, not free text"
+                )
 
     @property
     def resolved(self) -> bool:
         return False
 
     def to_dict(self) -> dict[str, Any]:
-        return {"status": "unresolved", "reason": self.reason, "detail": self.detail}
+        d: dict[str, Any] = {
+            "status": "unresolved",
+            "reason": self.reason,
+            "detail": self.detail,
+        }
+        if self.options:
+            # Additive only when there is something to offer, so a consumer
+            # that never asked for options never sees a new key appear.
+            d["options"] = [o.to_dict() for o in self.options]
+        return d
 
 
 #: The return type of EVERY engine in this service. Annotate with this rather

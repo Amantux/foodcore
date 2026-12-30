@@ -1,10 +1,12 @@
 """Dataset loading behaviour, exercised through the public surface a host app
 and the engines use: ``load_dataset`` / ``Dataset`` / ``build_dataset``."""
 import os
+import re
 
 import pytest
 
-from foodcore import SourceRecord, build_dataset, load_dataset, rule_version
+from foodcore import (ReaskOption, SourceRecord, build_dataset, check_dataset,
+                      load_dataset, rule_version)
 from foodcore.datasets import DATASET_ENV_VAR, DatasetError, bundled_dataset
 
 VERSION = rule_version("convert")
@@ -198,6 +200,18 @@ def test_a_future_schema_version_is_refused(tmp_path):
     assert "99" in str(exc.value)
 
 
+def test_the_dataset_schema_version_has_one_declaration(tmp_path):
+    import foodcore
+
+    # The constant hosts pin must equal the one the loader enforces. This is
+    # the ledger test: it fails the moment a future bump touches only one side
+    # of the derivation, and the round-trip proves stamped == enforced ==
+    # public end to end.
+    assert foodcore.DATASET_SCHEMA_VERSION == foodcore.datasets.SCHEMA_VERSION
+    dataset = load_dataset(write_dataset(str(tmp_path / "fc.sqlite")))
+    assert dataset.schema_version == foodcore.DATASET_SCHEMA_VERSION
+
+
 def test_a_corrupt_file_raises_a_curated_error_not_driver_text(tmp_path):
     path = tmp_path / "corrupt.sqlite"
     path.write_bytes(b"this is not a database")
@@ -380,6 +394,52 @@ def test_a_bare_measure_is_refused_when_only_prepared_rows_exist(tmp_path):
     assert outcome.resolved is False
     assert outcome.reason == "qualifier_required"
     assert "chopped" in outcome.detail and "sliced" in outcome.detail
+    # The choices are data, not just prose: each value is the exact argument
+    # that re-asks through portion_grams.
+    assert outcome.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
+
+
+def test_naming_the_qualifier_resolves_through_portion_grams(tmp_path):
+    dataset = load_dataset(write_onion(str(tmp_path / "fc.sqlite")))
+
+    chopped = dataset.portion_grams("usda:170000", "cup", version=VERSION,
+                                    qualifier="chopped")
+
+    assert chopped.resolved is True
+    assert chopped.value == 160.0
+    assert chopped.unit == "g"
+    # Provenance is stamped from the row the caller's choice selected — the
+    # re-ask loses nothing a direct portion_grams answer would carry.
+    assert chopped.provenance.source == "usda"
+    assert chopped.provenance.source_id == "170000#p1"
+    assert chopped.provenance.method == "measured"
+    assert chopped.provenance.license == "CC0-1.0"
+    assert chopped.provenance.retrieved == "2025-04-01"
+    assert chopped.provenance.version == VERSION
+
+    sliced = dataset.portion_grams("usda:170000", "cup", version=VERSION,
+                                   qualifier="sliced")
+    assert sliced.resolved is True
+    assert sliced.value == 115.0
+
+
+def test_an_unknown_qualifier_still_refuses_with_the_same_options(tmp_path):
+    dataset = load_dataset(write_onion(str(tmp_path / "fc.sqlite")))
+
+    outcome = dataset.portion_grams("usda:170000", "cup", version=VERSION,
+                                    qualifier="diced")
+
+    # No guessing, no crash: a choice the dataset does not publish changes
+    # nothing about the refusal.
+    assert outcome.resolved is False
+    assert outcome.reason == "qualifier_required"
+    assert outcome.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
 
 
 def test_a_bare_measure_is_refused_when_only_sized_rows_exist(tmp_path):
@@ -391,6 +451,19 @@ def test_a_bare_measure_is_refused_when_only_sized_rows_exist(tmp_path):
     # knows medium, and standing it in without saying so is the fabrication.
     assert outcome.reason == "size_required"
     assert "medium" in outcome.detail
+    assert outcome.options == (ReaskOption("size", "medium", "medium"),)
+
+
+def test_naming_the_size_resolves_through_portion_grams(tmp_path):
+    dataset = load_dataset(write_onion(str(tmp_path / "fc.sqlite")))
+
+    outcome = dataset.portion_grams("usda:170000", "piece", version=VERSION,
+                                    size="medium")
+
+    assert outcome.resolved is True
+    assert outcome.value == 110.0
+    assert outcome.provenance.source_id == "170000#p3"
+    assert outcome.provenance.version == VERSION
 
 
 def test_an_unknown_measure_is_still_no_portion_data(tmp_path):
@@ -614,6 +687,94 @@ def test_a_dataset_built_with_the_old_nutrient_vocabulary_is_refused(tmp_path):
     assert "rebuild" in str(exc.value).lower()
 
 
+def test_a_drifted_layout_yields_one_finding_per_discrepancy(tmp_path):
+    """The ledger for the 'structure' rule.
+
+    A renamed column and a dropped table are THREE discrepancies — food lost
+    `tokens`, food gained `tokens_x`, portion is gone — and each is ONE
+    Finding with the exact rule id 'structure' and a detail of one
+    host-readable line naming the table or column and the direction. The
+    same file before the mutation produces no findings at all.
+    """
+    import sqlite3
+
+    from foodcore.datasets import _structure_findings
+
+    clean_path = write_dataset(str(tmp_path / "clean.sqlite"))
+    clean = sqlite3.connect(clean_path)
+    assert _structure_findings(clean) == []
+    clean.close()
+
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE food RENAME COLUMN tokens TO tokens_x")
+    conn.execute("DROP TABLE portion")
+    conn.commit()
+
+    findings = _structure_findings(conn)
+    conn.close()
+
+    assert len(findings) == 3, findings
+    assert all(f.rule_id == "structure" for f in findings)
+    assert all("\n" not in f.detail for f in findings)  # one line each
+    details = " ".join(f.detail for f in findings)
+    assert "tokens" in details       # the column food lost ...
+    assert "tokens_x" in details     # ...and the column it gained
+    assert "portion" in details      # the table that is gone
+
+
+def test_a_dataset_with_the_right_version_but_a_drifted_layout_is_refused_at_construction(tmp_path):
+    """The acceptance scenario: schema_version is correct, the layout is not.
+
+    The refusal must land at CONSTRUCTION — ``load_dataset`` itself raises,
+    naming the missing column and the rebuild advice — not hours later at
+    the first lookup as the generic 'unusable'.
+    """
+    import sqlite3
+
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE food RENAME COLUMN tokens TO tokens_x")
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(DatasetError) as exc:
+        load_dataset(path)
+    message = str(exc.value)
+    assert "fc.sqlite" in message        # names the file
+    assert "tokens" in message           # names the missing column
+    assert "build-usda" in message       # ...and the fix
+    assert "unusable" not in message     # not the generic late refusal
+
+    # Files written from _SCHEMA pass the gate by construction: the bundled
+    # dataset still constructs and answers queries.
+    outcome = bundled_dataset().portion_grams("internal:water", "cup", version=VERSION)
+    assert outcome.resolved is True
+
+
+def test_a_file_with_no_meta_table_still_fails_through_the_version_read(tmp_path):
+    """The construction gate must not pre-empt the version check.
+
+    A file with no meta table has no schema version to read, and keeps
+    failing the way it does today — through _meta/_query's curated
+    'unusable' — rather than through the structure gate, which only fires
+    when the version read succeeded.
+    """
+    import sqlite3
+
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    conn = sqlite3.connect(path)
+    conn.execute("DROP TABLE meta")
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(DatasetError) as exc:
+        load_dataset(path)
+    message = str(exc.value)
+    assert "unusable" in message
+    assert "layout" not in message       # the gate never fired
+
+
 # --- the writer must not claim more than it stored ----------------------
 
 def test_build_counts_come_from_the_file_not_the_input(tmp_path):
@@ -776,3 +937,410 @@ def test_a_dataset_naming_an_unknown_provider_is_a_typed_error(tmp_path):
     with pytest.raises(DatasetError) as exc:
         load_dataset(path)
     assert "upgrade foodcore" in str(exc.value).lower()
+
+
+# --- the file-time conformance gate: check_dataset ------------------------
+
+def mutate(path, *statements):
+    """Apply raw SQL to a dataset file, the way a hand-edit or a foreign
+    writer would."""
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    try:
+        for statement in statements:
+            conn.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_check_dataset_is_silent_on_files_it_considers_good(tmp_path):
+    """The all-clear: a file built through the public writer, and a file built
+    through the real USDA importer from the FDC sample, both produce zero
+    findings."""
+    assert check_dataset(write_dataset(str(tmp_path / "fc.sqlite"))) == []
+    assert check_dataset(build_fixture(str(tmp_path / "fdc.sqlite"))) == []
+
+
+def test_check_dataset_resolves_like_load_dataset_and_refuses_a_missing_path(
+        tmp_path, monkeypatch):
+    monkeypatch.delenv(DATASET_ENV_VAR, raising=False)
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+
+    assert check_dataset(path) == []
+
+    # An explicit, absent path: the same curated error load_dataset raises
+    # for it — names the file and the fix.
+    with pytest.raises(DatasetError) as exc:
+        check_dataset(str(tmp_path / "absent.sqlite"))
+    message = str(exc.value)
+    assert "absent.sqlite" in message
+    assert "build-usda" in message
+
+    # The env var is honoured only when no explicit path is given, and a
+    # stale value is refused the same way.
+    monkeypatch.setenv(DATASET_ENV_VAR, str(tmp_path / "absent-env.sqlite"))
+    with pytest.raises(DatasetError) as exc:
+        check_dataset()
+    assert "absent-env.sqlite" in str(exc.value)
+
+    monkeypatch.setenv(DATASET_ENV_VAR, path)
+    assert check_dataset() == []
+
+
+def test_check_dataset_unreadable_file_raises_a_curated_error(tmp_path):
+    """A file that cannot be read at all is a DatasetError, not a finding:
+    curated like _connect — the file is named, the driver's text never
+    appears, and the fix is named."""
+    path = tmp_path / "corrupt.sqlite"
+    path.write_bytes(b"this is not a database")
+
+    with pytest.raises(DatasetError) as exc:
+        check_dataset(str(path))
+    message = str(exc.value)
+    assert "corrupt.sqlite" in message
+    assert "not a database" not in message   # sqlite3's own message text
+    assert "build-usda" in message           # ...but the fix IS named
+
+
+def test_check_dataset_flags_an_undeclared_nutrient(tmp_path):
+    """The ledger for the 'nutrient_undeclared' rule.
+
+    The meta schema_version is deliberately NOT touched: the existing
+    old-vocabulary test also downgrades the version and stays green because
+    the version check fires first. Here the file still declares schema 3 and
+    opens cleanly — only the content rule can catch it.
+    """
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    mutate(path, "UPDATE nutrient SET nutrient = 'energy'")
+
+    findings = check_dataset(path)
+
+    assert [f.rule_id for f in findings] == ["nutrient_undeclared"]
+    assert "energy" in findings[0].detail    # names the undeclared id ...
+    assert "usda:1" in findings[0].detail    # ...and one example food_key
+
+
+def test_check_dataset_flags_a_nonpositive_portion_grams(tmp_path):
+    """The ledger for the 'portion_grams_nonpositive' rule."""
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    mutate(path, "UPDATE portion SET grams = 0")
+
+    findings = check_dataset(path)
+
+    assert [f.rule_id for f in findings] == ["portion_grams_nonpositive"]
+    detail = findings[0].detail
+    assert "usda:1" in detail    # names the food_key ...
+    assert "cup" in detail       # ...the measure ...
+    assert "'1'" in detail       # ...and the source_id
+
+
+def test_check_dataset_flags_an_empty_portion_method(tmp_path):
+    """The ledger for the 'portion_method_empty' rule."""
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    mutate(path, "UPDATE portion SET method = ''")
+
+    findings = check_dataset(path)
+
+    assert [f.rule_id for f in findings] == ["portion_method_empty"]
+    assert "usda:1" in findings[0].detail
+
+
+def test_check_dataset_flags_an_out_of_range_portion_confidence(tmp_path):
+    """The ledger for the 'portion_confidence_out_of_range' rule.
+
+    The [0, 1] boundaries are valid — the bundled file ships 1.0 — so the
+    boundary values are asserted clean first, then the out-of-range value as
+    the finding.
+    """
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+
+    mutate(path, "UPDATE portion SET confidence = 1")
+    assert check_dataset(path) == []       # the boundary is inside the range
+    mutate(path, "UPDATE portion SET confidence = 0")
+    assert check_dataset(path) == []       # ...at both ends ...
+
+    mutate(path, "UPDATE portion SET confidence = 1.5")
+    findings = check_dataset(path)
+    assert [f.rule_id for f in findings] == ["portion_confidence_out_of_range"]
+    assert "usda:1" in findings[0].detail
+
+
+def test_check_dataset_flags_a_malformed_food_key(tmp_path):
+    """The ledger for the 'food_key_format' rule."""
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    mutate(path,
+           "UPDATE food SET key = 'usda:1x'",
+           "UPDATE portion SET food_key = 'usda:1x'")
+
+    findings = check_dataset(path)
+
+    assert [f.rule_id for f in findings] == ["food_key_format"]
+    assert "usda:1x" in findings[0].detail
+
+
+def test_check_dataset_flags_a_duplicate_food_key(tmp_path):
+    """The ledger for the 'food_key_duplicate' rule — the safety net.
+
+    The primary key normally prevents this, so the file is rebuilt without
+    it, using test-local DDL: the product code keeps _SCHEMA as the only
+    declaration of the layout.
+    """
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE food_unkeyed ("
+        "  key TEXT NOT NULL, name TEXT NOT NULL, provider TEXT NOT NULL,"
+        "  source_id TEXT NOT NULL, data_type TEXT NOT NULL DEFAULT '',"
+        "  tokens TEXT NOT NULL DEFAULT '');"
+        "INSERT INTO food_unkeyed (key, name, provider, source_id, data_type,"
+        " tokens) SELECT key, name, provider, source_id, data_type, tokens"
+        " FROM food;"
+        "DROP TABLE food;"
+        "ALTER TABLE food_unkeyed RENAME TO food;"
+    )
+    # The duplicate keeps the '<provider>:<source_id>' form, so the duplicate
+    # rule is the ONLY thing that can fire.
+    conn.execute(
+        "INSERT INTO food (key, name, provider, source_id) "
+        "VALUES ('usda:1', 'Flour, duplicate', 'usda', '1')"
+    )
+    conn.commit()
+    conn.close()
+
+    findings = check_dataset(path)
+
+    assert [f.rule_id for f in findings] == ["food_key_duplicate"]
+    assert "usda:1" in findings[0].detail
+
+
+def test_check_dataset_flags_missing_source_provenance(tmp_path):
+    """The ledger for the 'source_provenance_missing' rule — empty AND
+    whitespace-only, for dataset_version and retrieved_at."""
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    mutate(path, "UPDATE source SET dataset_version = ''")
+
+    findings = check_dataset(path)
+
+    assert [f.rule_id for f in findings] == ["source_provenance_missing"]
+    assert "dataset_version" in findings[0].detail
+
+    other = write_dataset(str(tmp_path / "other.sqlite"))
+    mutate(other, "UPDATE source SET retrieved_at = '   '")
+
+    findings = check_dataset(other)
+
+    assert [f.rule_id for f in findings] == ["source_provenance_missing"]
+    assert "retrieved_at" in findings[0].detail
+
+
+def test_check_dataset_flags_a_record_count_over_promise(tmp_path):
+    """The ledger for the 'record_count_mismatch' rule: a single usda source
+    claiming 99 records where the file holds one."""
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    mutate(path, "UPDATE source SET record_count = 99")
+
+    findings = check_dataset(path)
+
+    assert [f.rule_id for f in findings] == ["record_count_mismatch"]
+    assert "99" in findings[0].detail
+
+
+def test_check_dataset_takes_a_zero_or_underreported_record_count_as_clean(
+        tmp_path):
+    """The 'record_count_mismatch' rule's other half.
+
+    record_count = 0 is the default and means "no claim" — the snapshot tests
+    and every hand-built file carry it alongside food rows. Under-reporting
+    (fewer claimed than present) loses nothing, so it is never flagged either.
+    Only an over-promise is a finding.
+    """
+    path = str(tmp_path / "fc.sqlite")
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "April 2025", "2025-04-01", "CC0-1.0")],
+        foods=[{"key": "usda:1", "name": "Flour", "provider": "usda",
+                "source_id": "1"},
+               {"key": "usda:2", "name": "Sugar", "provider": "usda",
+                "source_id": "2"}],
+        portions=[],
+        nutrients=[],
+    )
+
+    assert check_dataset(path) == []       # 0 = no claim, never flagged
+
+    mutate(path, "UPDATE source SET record_count = 1")
+    assert check_dataset(path) == []       # under-reporting is never flagged
+
+
+def test_check_dataset_skips_a_provider_with_several_snapshots(tmp_path):
+    """Food rows carry no dataset_version, so when a file holds two snapshots
+    of one provider the food count cannot be attributed to either source row —
+    an over-promise there is not checkable and is not flagged."""
+    path = str(tmp_path / "fc.sqlite")
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "April 2025", "2025-04-01", "CC0-1.0"),
+                 SourceRecord("usda", "July 2025", "2025-07-01", "CC0-1.0")],
+        foods=[{"key": "usda:1", "name": "Flour", "provider": "usda",
+                "source_id": "1"}],
+        portions=[],
+        nutrients=[],
+    )
+    mutate(path,
+           "UPDATE source SET record_count = 99 "
+           "WHERE dataset_version = 'April 2025'")
+
+    assert check_dataset(path) == []
+
+
+def test_check_dataset_degrades_a_broken_rule_without_driver_text(tmp_path):
+    """A file whose layout drifted away from under a content rule.
+
+    The rule cannot run (a renamed column, a dropped table) and degrades to a
+    Finding with the rule's OWN id — never the driver's text, never an
+    exception type name, never a traceback.
+    """
+    path = write_dataset(str(tmp_path / "fc.sqlite"))
+    mutate(path,
+           "ALTER TABLE food RENAME COLUMN tokens TO tokens_x",
+           "DROP TABLE portion")
+
+    findings = check_dataset(path)
+
+    assert any(f.rule_id == "structure" for f in findings)
+    degraded = [f for f in findings if f.rule_id != "structure"]
+    assert {f.rule_id for f in degraded} == {
+        "portion_grams_nonpositive", "portion_method_empty",
+        "portion_confidence_out_of_range",
+    }
+    for finding in findings:
+        assert "\n" not in finding.detail
+        lowered = finding.detail.lower()
+        assert "no such" not in lowered       # sqlite3's own message text
+        assert "sqlite3" not in lowered
+        for name in ("OperationalError", "DatabaseError", "ProgrammingError",
+                     "IntegrityError", "InterfaceError"):
+            assert name not in finding.detail  # no exception type names
+    for finding in degraded:
+        assert finding.detail == (
+            "could not be evaluated: the file layout drifted — see the "
+            "structure finding(s)"
+        )
+
+
+def test_check_dataset_finds_the_bundled_payloads_record_count_over_promise(
+        monkeypatch):
+    """The gate's first real bug, found in shipped data.
+
+    foodcore/data/bundled.json declares record_count 10 for its single food row
+    (internal:water). The card that introduced this gate said: surface it —
+    do not weaken the rule or edit shipped data. Until the payload is fixed
+    (record_count 10 -> 1, or ten food rows), this test pins the mismatch;
+    when it is fixed, flip it to expect [].
+    """
+    monkeypatch.delenv(DATASET_ENV_VAR, raising=False)
+
+    findings = check_dataset(None)
+
+    assert [f.rule_id for f in findings] == ["record_count_mismatch"]
+    assert "internal" in findings[0].detail
+
+
+def test_datasets_module_does_not_import_an_engine_at_module_scope():
+    """The module-scope import invariant, stated as a ledger.
+
+    foodcore/datasets.py must have NO module-scope import of foodcore.nutrition
+    or any other engine: the nutrient rule lazy-imports NUTRIENTS inside its body,
+    and a top-level import would drag an engine (and everything it pulls in)
+    into every host that only reads reference data. Parsed with ast, because
+    a runtime check cannot see an import that was removed again.
+    """
+    import ast
+    import pathlib
+
+    import foodcore
+
+    tree = ast.parse(
+        pathlib.Path(foodcore.datasets.__file__).read_text(encoding="utf-8")
+    )
+    engines = set(foodcore._ENGINES)
+    for node in tree.body:                    # TOP-LEVEL statements only
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = ([node.module] if node.module else []) + [
+                alias.name for alias in node.names
+            ]
+        else:
+            continue
+        for name in names:
+            parts = set(name.split("."))
+            assert not parts & engines, (
+                f"foodcore/datasets.py imports {name!r} at module scope — engines "
+                f"({', '.join(sorted(engines))}) may only be imported inside "
+                "a rule body"
+            )
+
+
+# --- ids longer than Provenance allows --------------------------------------
+# A dataset's ids are whatever its provider issued, and the engine joins two of
+# them into ``food#portion``. Neither is a value a caller passed, so neither
+# may make a lookup raise. Mutation-checked 2026-12-25: without bounded_ref at
+# the two call sites in datasets.py, all four tests below raise ValueError.
+
+def write_long_id_dataset(path, food_id, row_id):
+    key = f"off:{food_id}"
+    build_dataset(
+        path,
+        sources=[SourceRecord("off", "x", "2025-04-01", "ODbL-1.0")],
+        foods=[{"key": key, "name": "Flour, wheat, white", "provider": "off",
+                "source_id": food_id}],
+        portions=[{"food_key": key, "measure": "Cup", "grams": 125.0,
+                   "method": "measured", "confidence": 0.95, "source_id": row_id}],
+        nutrients=[{"food_key": key, "nutrient": "Calories", "per_100g": 364.0,
+                    "unit": "kcal", "method": "measured", "confidence": 0.95,
+                    "source_id": row_id}],
+        builder="test",
+    )
+    return load_dataset(str(path), allow_minimal=False), key
+
+
+@pytest.mark.parametrize("food_id, row_id", [
+    ("sku-" + "9" * 66, "row-" + "7" * 66),        # two 70-character ids
+    ("0123456789012", "portion-" + "a" * 120),     # a barcode and a long row id
+    ("0123456789012", "row\t7"),                   # a tab in a row id
+])
+def test_portion_grams_resolves_when_the_joined_id_would_be_refused(
+        tmp_path, food_id, row_id):
+    dataset, key = write_long_id_dataset(tmp_path / "fc.sqlite", food_id, row_id)
+
+    got = dataset.portion_grams(key, "cup", version=VERSION)
+
+    assert got.resolved and got.value == 125.0
+    assert re.fullmatch(r"row\(2:[0-9a-f]{12}\)", got.provenance.source_id)
+    # Everything else about the citation is what the file says.
+    assert (got.provenance.source, got.provenance.license) == ("off", "ODbL-1.0")
+
+
+@pytest.mark.parametrize("row_id", ["n" * 129, "n\t1"])
+def test_nutrient_per_100g_resolves_when_the_row_id_would_be_refused(
+        tmp_path, row_id):
+    dataset, key = write_long_id_dataset(tmp_path / "fc.sqlite", "1", row_id)
+
+    got = dataset.nutrient_per_100g(key, "calories", version=VERSION)
+
+    assert got.resolved and got.value == 364.0
+    assert re.fullmatch(r"row\(1:[0-9a-f]{12}\)", got.provenance.source_id)
+
+
+def test_ids_that_fit_are_cited_verbatim(tmp_path):
+    dataset, key = write_long_id_dataset(tmp_path / "fc.sqlite", "168894", "p1")
+
+    assert dataset.portion_grams(
+        key, "cup", version=VERSION).provenance.source_id == "168894#p1"
+    assert dataset.nutrient_per_100g(
+        key, "calories", version=VERSION).provenance.source_id == "p1"

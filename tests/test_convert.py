@@ -4,12 +4,17 @@ Expected grams come from the real USDA portion rows in the fixture, so where a
 number here disagrees with folklore ("a cup of flour is 120 g") the dataset
 wins — that is the entire point of importing it.
 """
+import re
+
 import pytest
 
+from foodcore import (ReaskOption, SourceRecord, build_dataset, load_dataset,
+                      rule_version)
 from foodcore.convert import (
     CONF_COUNT_SIZED,
     CONF_COUNT_UNSIZED,
     CONF_PHYSICAL,
+    CONF_PORTION_DIRECT,
     PackageSize,
     convert,
     convert_text,
@@ -158,16 +163,22 @@ def test_a_bare_cup_is_refused_when_only_prepared_cups_are_published(
         assert word in got.detail
 
 
-def test_an_unqualified_volume_row_rescues_a_food_with_only_prepared_cups(dataset):
-    """Cream publishes only 'cup, whipped' (120 g) and 'cup, fluid' (238 g) —
-    but it also publishes a plain 'fl oz' (29.8 g), which IS unambiguous
-    evidence of density. So '1 cup cream' resolves via the derived-density path
-    at the lower confidence, rather than refusing. Refusal is for when there is
-    no unambiguous row at all."""
+def test_a_measure_published_only_prepared_is_not_derived_from_another(dataset):
+    """Cream publishes 'cup, whipped' (120 g) and 'cup, fluid' (238 g), and a
+    plain 'fl oz' (29.8 g). Until 0.3.0 the fl oz answered for the cup, at
+    238.4 g and as if it had been measured; now the published fluid row does,
+    and says what was assumed."""
     got = convert_text("1 cup cream", "g", dataset=dataset)
-    assert isinstance(got, Resolved)
-    approx(got.value, 238.5, tol=0.02)
-    assert got.provenance.confidence == 0.8
+    approx(got.value, 238.0)
+    assert "?assumed=fluid" in got.provenance.source_id
+    whipped = convert_text("1 cup cream", "g", dataset=dataset, qualifier="whipped")
+    approx(whipped.value, 120.0)
+    # A measure with no row of its own derives from that same row, so it makes
+    # the same assumption and must not look surer of itself.
+    derived = convert_text("1 tsp cream", "g", dataset=dataset)
+    assert derived.provenance.confidence == got.provenance.confidence
+    assert "?assumed=fluid" in derived.provenance.source_id
+    approx(derived.value, 238 / 48, tol=0.02)
 
 
 def test_volume_to_mass_without_a_food_is_refused():
@@ -215,7 +226,7 @@ def test_a_declared_package_size_resolves_as_declared(dataset):
     approx(got.value, 800.0)
     assert got.provenance.method == "declared"
     assert got.provenance.source == "internal"  # caller-declared, not a dataset
-    assert got.provenance.version == "convert/1"
+    assert got.provenance.version == "convert/2"
     assert got.provenance.source_id == "ean:8005110012345"
     assert got.provenance.confidence == 0.95
 
@@ -412,7 +423,9 @@ def test_raw_and_cooked_rice_convert_to_different_weights(dataset):
 
 def test_dry_and_cooked_oats_also_differ(dataset):
     dry = convert_text("1 cup dry oats", "g", dataset=dataset)
-    cooked = convert_text("1 cup cooked oats", "g", dataset=dataset)
+    cooked = convert_text("1 cup cooked oats", "g", dataset=dataset,
+                          food_key=dataset.resolve_food("cooked oats")
+                          .candidates[0][0].key)
     approx(dry.value, 81.0)
     approx(cooked.value, 234.0)
 
@@ -447,6 +460,214 @@ def test_refusal_reasons(dataset, call, reason):
 def test_a_refusal_never_carries_a_number(dataset):
     got = convert_text("1 can tomatoes", "g", dataset=dataset)
     assert not hasattr(got, "value")
+
+
+# =========================================================================
+# The re-ask contract: options on the 'say which' refusals
+# =========================================================================
+
+def test_a_qualifier_refusal_carries_the_published_qualifiers_as_options(dataset):
+    got = convert_text("1 cup onions", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "qualifier_required"
+    # The choices are data, not just prose: each value is the exact argument
+    # that re-asks through the same entry point that refused.
+    assert got.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
+
+
+def test_naming_the_qualifier_resolves_through_convert_text(dataset):
+    got = convert_text("1 cup onions", "g", dataset=dataset, qualifier="chopped")
+    assert isinstance(got, Resolved)
+    approx(got.value, 160.0)
+    # Provenance is stamped from the row the caller's choice selected — the
+    # re-ask loses nothing a direct portion answer would carry.
+    assert got.provenance.method == "calculated"
+    assert got.provenance.confidence == CONF_PORTION_DIRECT
+    assert got.provenance.source_id.startswith(ONION + "#")
+    # The record-level entry point takes the same choice.
+    direct = convert(1, "cup", "g", food=rec(dataset, ONION), dataset=dataset,
+                     qualifier="chopped")
+    assert isinstance(direct, Resolved)
+    approx(direct.value, 160.0)
+
+
+def test_an_unknown_qualifier_still_refuses_with_the_same_options(dataset):
+    got = convert_text("1 cup onions", "g", dataset=dataset, qualifier="diced")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "qualifier_required"
+    # No guessing, no crash: a choice the dataset does not publish changes
+    # nothing about the refusal.
+    assert got.options == (
+        ReaskOption("qualifier", "chopped", "chopped"),
+        ReaskOption("qualifier", "sliced", "sliced"),
+    )
+
+
+def test_a_named_qualifier_never_falls_back_to_density(dataset):
+    """Cream HAS a density (its unqualified tbsp row), so without the
+    skip-rule an unknown qualifier would silently answer ~240 g. Deriving from
+    density would answer a preparation the dataset does not publish; a named
+    qualifier that misses must refuse, not approximate."""
+    got = convert_text("1 cup cream", "g", dataset=dataset, qualifier="cubed")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "qualifier_required"
+    assert got.options == (
+        ReaskOption("qualifier", "fluid", "fluid"),
+        ReaskOption("qualifier", "whipped", "whipped"),
+    )
+
+
+def write_sized_only_dataset(path):
+    """A food with sized rows but no medium and no sizeless row, so a bare
+    count has no convention to stand in and must ask which size."""
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "April 2025", "2025-04-01", "CC0-1.0")],
+        foods=[{"key": "usda:900001", "name": "Turnips, raw", "provider": "usda",
+                "source_id": "900001"}],
+        portions=[
+            {"food_key": "usda:900001", "measure": "piece", "size": "small",
+             "grams": 80.0, "method": "measured", "confidence": 0.95,
+             "source_id": "t1"},
+            {"food_key": "usda:900001", "measure": "piece", "size": "large",
+             "grams": 200.0, "method": "measured", "confidence": 0.95,
+             "source_id": "t2"},
+        ],
+        nutrients=[],
+    )
+    return path
+
+
+def test_size_required_carries_the_published_sizes_as_options(tmp_path):
+    dataset = load_dataset(write_sized_only_dataset(str(tmp_path / "fc.sqlite")))
+
+    got = convert_text("3 turnips", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "size_required"
+    # Only rows a re-ask can resolve become options — sorted, unqualified,
+    # sized — and the same list the detail sentence names.
+    assert got.options == (
+        ReaskOption("size", "large", "large"),
+        ReaskOption("size", "small", "small"),
+    )
+    assert "large" in got.detail and "small" in got.detail
+
+    # The text re-ask with the size word resolves through the same entry.
+    reask = convert_text("3 small turnips", "g", dataset=dataset)
+    assert isinstance(reask, Resolved)
+    approx(reask.value, 240.0)
+    assert reask.provenance.method == "estimated"
+    assert reask.provenance.confidence == CONF_COUNT_SIZED
+
+
+def test_a_named_size_the_dataset_does_not_publish_carries_no_options(tmp_path):
+    """Options accompany the 'say which' refusals only: when the caller NAMED
+    a size and the row is missing, the prose list stays prose, so a host can
+    pair reason with options cleanly."""
+    dataset = load_dataset(write_sized_only_dataset(str(tmp_path / "fc.sqlite")))
+
+    got = convert_text("3 jumbo turnips", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "no_portion_record"
+    assert "large" in got.detail and "small" in got.detail
+    assert got.options == ()
+
+
+def test_ambiguous_food_carries_the_candidates_as_food_options(dataset):
+    match = dataset.resolve_food("grain")
+    assert not match.confident and len(match.candidates) > 1
+
+    got = convert_text("1 cup grain", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "ambiguous_food"
+    # The options mirror the matcher's candidates — same order — and the VALUE
+    # is the food KEY, not the source_id, because portion_grams, food_record
+    # and food all take the key.
+    assert got.options == tuple(
+        ReaskOption("food", record.description, record.key)
+        for record, _ in match.candidates
+    )
+
+    # The re-ask loop, with no prose parsing: each option value goes straight
+    # back into the dataset and resolves.
+    for opt in got.options:
+        record = dataset.food_record(opt.value)
+        assert record is not None
+        assert record.key == opt.value
+        outcome = dataset.portion_grams(opt.value, "cup",
+                                        version=rule_version("convert"))
+        assert outcome.resolved is True
+        assert outcome.value > 0
+
+
+# =========================================================================
+# The one-tap path: food_key takes an ambiguous_food option's value back
+# =========================================================================
+
+def test_a_tapped_food_key_round_trips_and_splits_raw_from_cooked(dataset):
+    """The option VALUE fed straight back is an explicit human choice: the
+    keyed answer carries named-food provenance, and the matcher and the
+    household convention are both bypassed."""
+    cooked_key = rec(dataset, RICE_COOKED).key
+    raw_key = rec(dataset, RICE_RAW).key
+
+    cooked = convert_text("1 cup rice", "g", dataset=dataset, food_key=cooked_key)
+    raw = convert_text("1 cup rice", "g", dataset=dataset, food_key=raw_key)
+
+    assert isinstance(cooked, Resolved)
+    assert isinstance(raw, Resolved)
+    # The state split is decided by the KEY, not the sentence: bare '1 cup
+    # rice' takes the 185 g household default, so the cooked-key answer is
+    # not the convention's number...
+    approx(cooked.value, 158.0)
+    approx(raw.value, 185.0)
+    assert cooked.value != raw.value
+    assert cooked.value != 185.0
+    # ...it is named-food provenance stamped from the row the key selected:
+    # the method and confidence a direct portion answer carries, with none
+    # of the convention's stamps (method 'inferred', conf <= 0.6, 'household/'
+    # in the version).
+    assert cooked.provenance.method == "calculated"
+    assert cooked.provenance.confidence == CONF_PORTION_DIRECT
+    assert cooked.provenance.source_id.startswith(RICE_COOKED + "#")
+    assert raw.provenance.source_id.startswith(RICE_RAW + "#")
+    assert "household/" not in cooked.provenance.version
+
+
+def test_an_unknown_food_key_refuses_instead_of_falling_back(dataset):
+    """A key in no dataset is a refusal naming the key, never a silent
+    re-route to the text: the same sentence without the key resolves."""
+    got = convert_text("1 cup rice", "g", dataset=dataset,
+                       food_key="usda:does-not-exist")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "unknown_food"
+    assert "usda:does-not-exist" in got.detail
+    # No silent fallback: the bare text would have taken the 185 g default.
+    default = convert_text("1 cup rice", "g", dataset=dataset)
+    assert isinstance(default, Resolved)
+    approx(default.value, 185.0)
+
+
+def test_one_tap_finishes_an_ambiguous_food_refusal(dataset):
+    """End to end from a real refusal: the first option's value, fed straight
+    back, completes the conversion in one call — no prose parsing."""
+    got = convert_text("1 cup grain", "g", dataset=dataset)
+    assert isinstance(got, Unresolved)
+    assert got.reason == "ambiguous_food"
+    assert got.options, "the refusal must offer the candidates"
+
+    opt = got.options[0]
+    done = convert_text("1 cup grain", "g", dataset=dataset, food_key=opt.value)
+    assert isinstance(done, Resolved), f"expected a resolved answer: {done}"
+    assert done.unit == "g"
+    # The same number the dataset's own portion answer gives for that key.
+    expected = dataset.portion_grams(opt.value, "cup",
+                                     version=rule_version("convert"))
+    assert expected.resolved is True
+    approx(done.value, expected.value)
 
 
 # =========================================================================
@@ -522,3 +743,155 @@ def test_a_cross_dimension_conversion_without_a_dataset_refuses_cleanly():
 
     assert not getattr(got, "resolved", False)
     assert got.reason == "no_dataset"
+
+
+# --- ids the engine composes are never why a conversion raises --------------
+# convert() promises Resolved | Unresolved. It builds provenance ids out of a
+# package's label, a dataset's row ids, two ids joined, an id plus the
+# household convention — none of them a value the caller passed as provenance,
+# all of them able to break Provenance's 128-character / no-control-character
+# rule. Each test below resolved on v0.2.4, and raised ValueError before the
+# ids went through provenance.bounded_ref (mutation-checked 2026-12-25, site
+# by site).
+
+LONG_LABEL = "Chopped tomatoes in rich tomato juice, " * 4
+
+
+@pytest.mark.parametrize("package", [
+    PackageSize(net_g=400, label=LONG_LABEL),            # 156 characters
+    PackageSize(net_g=400, label="Chopped\ttomatoes"),   # a tab off a spreadsheet
+    PackageSize(net_g=400, source_id="0001234\n"),       # a barcode with its newline
+])
+def test_a_package_whose_label_or_id_provenance_would_refuse_still_converts(package):
+    got = convert(1, "can", "g", package=package)
+    assert isinstance(got, Resolved) and got.value == 400.0
+    assert re.fullmatch(r"package\(1:[0-9a-f]{12}\)", got.provenance.source_id)
+
+    same = convert(2, "can", "can", package=package)
+    assert isinstance(same, Resolved) and same.value == 2
+    assert same.provenance.source_id == got.provenance.source_id
+
+
+def test_a_long_package_label_still_converts_to_a_volume(dataset):
+    got = convert(1, "can", "cup", package=PackageSize(net_g=400, label=LONG_LABEL),
+                  food=rec(dataset, FLOUR), dataset=dataset)
+    assert isinstance(got, Resolved)
+    assert re.fullmatch(r"package\(1:[0-9a-f]{12}\)", got.provenance.source_id)
+    assert len(got.provenance.version) <= 128
+
+
+def test_a_package_with_no_label_still_converts_to_a_volume(dataset):
+    """Raised "provenance version is required" on v0.2.4 and since: this one
+    path stamped the label as the version, and an unlabelled package has none.
+    Mutation-checked 2026-12-25 (`or CONVERT_VERSION` removed -> ValueError)."""
+    flour = rec(dataset, FLOUR)
+    per_cup = convert(1, "cup", "g", food=flour, dataset=dataset).value
+
+    got = convert(1, "can", "cup", package=PackageSize(net_g=400),
+                  food=flour, dataset=dataset)
+
+    assert isinstance(got, Resolved)
+    assert got.value == pytest.approx(400.0 / per_cup)
+    assert got.provenance.version == rule_version("convert")
+    assert got.provenance.source_id == "caller-declared"
+
+
+def test_a_package_id_that_fits_is_cited_verbatim():
+    assert convert(1, "can", "g", package=PackageSize(
+        net_g=400, label="400 g tin")).provenance.source_id == "400 g tin"
+    assert convert(1, "can", "g", package=PackageSize(
+        net_g=400, source_id="0001234")).provenance.source_id == "0001234"
+
+
+def write_flours(path, food_id="168894", cup_id="p1", piece_id="p2"):
+    """Three flours, so a bare "flour" is ambiguous and the household
+    convention decides; the all-purpose one carries the ids under test."""
+    foods = [(food_id, "Wheat flour, white, all-purpose, enriched, bleached"),
+             ("170684", "Arrowroot flour"), ("169999", "Carob flour")]
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "x", "2025-04-01", "CC0-1.0")],
+        foods=[{"key": f"usda:{fid}", "name": name, "provider": "usda",
+                "source_id": fid} for fid, name in foods],
+        portions=[
+            {"food_key": f"usda:{fid}", "measure": measure, "grams": g,
+             "method": "measured", "confidence": 0.95,
+             "source_id": pid if fid == food_id else "p9"}
+            for fid, _ in foods
+            for measure, g, pid in (("Cup", 125.0, cup_id), ("piece", 30.0, piece_id))
+        ],
+        nutrients=[],
+    )
+    dataset = load_dataset(str(path))
+    return dataset, dataset.food_record(f"usda:{food_id}")
+
+
+@pytest.mark.parametrize("food_id, cup_id", [
+    ("sku-" + "9" * 66, "row-" + "7" * 66),
+    ("0123456789012", "portion-" + "a" * 120),
+])
+def test_a_dataset_with_long_ids_still_converts(tmp_path, food_id, cup_id):
+    dataset, flour = write_flours(tmp_path / "fc.sqlite", food_id, cup_id)
+
+    to_grams = convert(1.0, "cup", "g", food=flour, dataset=dataset)
+    assert isinstance(to_grams, Resolved) and to_grams.value == 125.0
+    assert re.fullmatch(r"row\(2:[0-9a-f]{12}\)", to_grams.provenance.source_id)
+
+    to_cups = convert(250.0, "g", "cup", food=flour, dataset=dataset)
+    assert isinstance(to_cups, Resolved) and to_cups.value == pytest.approx(2.0)
+    assert to_cups.provenance.source_id == to_grams.provenance.source_id
+
+
+def test_a_two_step_conversion_with_long_ids_still_converts(tmp_path):
+    # Each half fits (81 characters); joined as "a+b" they do not.
+    dataset, flour = write_flours(tmp_path / "fc.sqlite", "f" * 40, "a" * 40, "b" * 40)
+
+    got = convert(1.0, "cup", "piece", food=flour, dataset=dataset)
+
+    assert isinstance(got, Resolved) and got.value == pytest.approx(125.0 / 30.0)
+    assert re.fullmatch(r"combined\(2:[0-9a-f]{12}\)", got.provenance.source_id)
+
+
+def test_a_two_step_conversion_cites_both_halves_while_they_fit(tmp_path):
+    dataset, flour = write_flours(tmp_path / "fc.sqlite")
+    assert convert(1.0, "cup", "piece", food=flour, dataset=dataset
+                   ).provenance.source_id == "168894#p1+168894#p2"
+
+
+def test_the_household_convention_with_a_long_id_still_converts(tmp_path):
+    from foodcore.rules.household_v1 import VERSION as HOUSEHOLD
+
+    # "168894#<110 chars>" fits on its own; " via household/..." pushes it over.
+    dataset, _ = write_flours(tmp_path / "fc.sqlite", cup_id="p" * 110)
+
+    got = convert_text("2 cups flour", "g", dataset=dataset)
+
+    assert isinstance(got, Resolved) and got.value == 250.0
+    # What was appended stays readable; what it was appended to is shortened.
+    assert re.fullmatch(rf"id\(1:[0-9a-f]{{12}}\) via {re.escape(HOUSEHOLD)}",
+                        got.provenance.source_id)
+    assert got.provenance.version == f"{rule_version('convert')}+{HOUSEHOLD}"
+
+
+def test_the_household_convention_with_a_long_version_still_converts(tmp_path):
+    from foodcore.rules.household_v1 import VERSION as HOUSEHOLD
+
+    dataset, _ = write_flours(tmp_path / "fc.sqlite")
+    label = ("Strong white bread flour, " * 5)[:115]
+
+    got = convert_text("1 bag flour", "cup", dataset=dataset,
+                       package=PackageSize(net_g=1000, label=label))
+
+    assert isinstance(got, Resolved) and got.value == pytest.approx(8.0)
+    assert got.provenance.version.endswith(f"+{HOUSEHOLD}")
+    assert len(got.provenance.version) <= 128
+    assert len(got.provenance.source_id) <= 128
+
+
+def test_the_household_convention_is_cited_in_full_while_it_fits(tmp_path):
+    from foodcore.rules.household_v1 import VERSION as HOUSEHOLD
+
+    dataset, _ = write_flours(tmp_path / "fc.sqlite")
+    got = convert_text("2 cups flour", "g", dataset=dataset)
+    assert got.provenance.source_id == f"168894#p1 via {HOUSEHOLD}"
+    assert got.provenance.version == f"{rule_version('convert')}+{HOUSEHOLD}"

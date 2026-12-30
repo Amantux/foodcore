@@ -19,7 +19,43 @@ properties — the same reason ``food_resolve`` keeps ``PREPARATION_WORDS`` and
 """
 from __future__ import annotations
 
-VERSION = "text/2026.10.1"
+VERSION = "text/2026.12.1"
+
+#: After "free" these make it something other than "contains no": "eggs, free
+#: range", "milk free from hormones", "nuts, free flowing". The word before it is
+#: then the food, not what the food is free of.
+NOT_FREE_OF: frozenset[str] = frozenset({
+    "range", "ranging", "ranged", "run", "running", "roam", "roaming", "from",
+    "of", "flow", "flowing", "swimming", "living", "grazing", "pouring", "trade",
+})
+
+#: Emoji of something to eat or drink, as ranges of code points. Beside a name
+#: they can add to it, and the screen cannot read them. Any other symbol is
+#: decoration. Knives, forks, spoons and chopsticks are left out.
+FOOD_EMOJI: tuple[tuple[int, int], ...] = (
+    (0x1F32D, 0x1F330), (0x1F336, 0x1F336), (0x1F33D, 0x1F33F), (0x1F344, 0x1F373),
+    (0x1F375, 0x1F37C), (0x1F37E, 0x1F37F), (0x1F382, 0x1F382), (0x1F41F, 0x1F421),
+    (0x1F950, 0x1F961), (0x1F963, 0x1F96F), (0x1F980, 0x1F980), (0x1F990, 0x1F991),
+    (0x1F99E, 0x1F99E), (0x1F9AA, 0x1F9AA), (0x1F9C0, 0x1F9C6), (0x1F9C8, 0x1F9CB),
+    (0x1FAD0, 0x1FADF), (0x2615, 0x2615),
+)
+
+#: Units that also start a listed name: "200 gram flour" is wheat, "gram flour"
+#: is chickpea, and "2 glasses noodles" are not glass noodles. A test puts every
+#: unit in front of every name, so a new pair shows up there.
+UNITS_IN_NAMES: frozenset[str] = frozenset({"gram", "glass"})
+
+#: Numbers in words. Before one of :data:`UNITS_IN_NAMES` they make it the unit.
+NUMBER_WORDS: frozenset[str] = frozenset({
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "sixty",
+    "seventy", "eighty", "ninety", "hundred", "hundreds", "thousand", "dozen", "few",
+    "several", "couple", "many",
+})
+#: Before one of them these may count it or not: "a gram flour".
+MAYBE_NUMBERS: frozenset[str] = frozenset({
+    "a", "an", "half", "quarter", "third", "per", "each", "x",
+})
 
 STOP_WORDS: frozenset[str] = frozenset({
     # quantities and units
@@ -59,7 +95,7 @@ STOP_WORDS: frozenset[str] = frozenset({
     "fillet", "fillets", "loin", "rump", "joint", "rack", "shank", "chop",
     "chops", "drumstick", "drumsticks", "wing", "wings", "leg", "legs",
     "thigh", "thighs", "breast", "breasts", "shoulder", "flesh", "skinned",
-    "deboned", "butterflied", "trimmings", "scraps",
+    "deboned", "butterflied",
     # glue words
     "a", "an", "the", "of", "to", "and", "or", "plus", "with", "without",
     "for", "from", "into", "per", "about", "approx", "approximately",
@@ -67,4 +103,18 @@ STOP_WORDS: frozenset[str] = frozenset({
     "garnish", "serve", "served", "topping", "filling", "if", "you", "your",
     "my", "it", "them", "this", "that", "very", "just", "only", "etc",
     "plain",
+    # notes after a name. Each was checked for names in which it says more:
+    # "overnight oats" and "dry roasted" are opaque terms, "chocolate chunk" is a
+    # form at the end of a name.
+    "at", "temp", "least", "packed", "firmly", "loosely", "lightly", "heaped",
+    "inch", "chunks", "removed", "stems", "dry", "patted", "frying", "greasing",
+    "dusting", "squeezed", "soaked", "overnight", "shaken", "well", "picked",
+    "finish", "adjust", "rough",
 })
+
+#: Notes whose words can be a food or carry one, so harmless only when written
+#: whole: "juice" alone may be any juice, and "note" may be anything.
+STOP_PHRASES: tuple[str, ...] = (
+    "zest and juice", "juice and zest", "leaves only", "leaves picked", "see note",
+    "trimmings removed",
+)
