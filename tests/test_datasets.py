@@ -474,6 +474,222 @@ def test_an_unknown_measure_is_still_no_portion_data(tmp_path):
     assert outcome.reason == "no_portion_data"
 
 
+# --- nutrient_for_portion: the composed lookup ---------------------------
+
+def write_wheat(path):
+    """Flour with one portion row and one nutrient row that deliberately
+    disagree on method and confidence, so the chain has something to prove:
+    the composed answer must cite BOTH rows and inherit the weaker link."""
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "April 2025", "2025-04-01", "CC0-1.0")],
+        foods=[{"key": "usda:1", "name": "Flour, wheat, white",
+                "provider": "usda", "source_id": "1"}],
+        portions=[{"food_key": "usda:1", "measure": "Cup", "grams": 125.0,
+                   "method": "measured", "confidence": 0.95,
+                   "source_id": "p1"}],
+        nutrients=[{"food_key": "usda:1", "nutrient": "Calories",
+                    "per_100g": 364.0, "unit": "kcal", "method": "declared",
+                    "confidence": 0.7, "source_id": "n1"}],
+    )
+    return path
+
+
+def write_onion_with_nutrients(path):
+    """The qualifier trap plus a nutrient row: a bare "cup" must still
+    refuse through the composed lookup — the nutrient row cannot paper over
+    an under-specified measure."""
+    build_dataset(
+        path,
+        sources=[SourceRecord("usda", "April 2025", "2025-04-01", "CC0-1.0")],
+        foods=[{"key": "usda:170000", "name": "Onions, raw", "provider": "usda",
+                "source_id": "170000"}],
+        portions=[
+            {"food_key": "usda:170000", "measure": "cup", "qualifier": "chopped",
+             "grams": 160.0, "method": "measured", "confidence": 0.95,
+             "source_id": "p1"},
+            {"food_key": "usda:170000", "measure": "cup", "qualifier": "sliced",
+             "grams": 115.0, "method": "measured", "confidence": 0.95,
+             "source_id": "p2"},
+            {"food_key": "usda:170000", "measure": "piece", "size": "medium",
+             "grams": 110.0, "method": "measured", "confidence": 0.95,
+             "source_id": "p3"},
+        ],
+        nutrients=[{"food_key": "usda:170000", "nutrient": "Calories",
+                    "per_100g": 40.0, "unit": "kcal", "method": "measured",
+                    "confidence": 0.9, "source_id": "n1"}],
+    )
+    return path
+
+
+def test_nutrient_for_portion_composes_the_two_lookups(tmp_path):
+    """MUTATION GUARD for idea 409: the composed answer is
+    ``portion_grams`` × ``nutrient_per_100g`` ÷ 100 — compute_recipe's own
+    ``(edible_grams / 100) × nutrient_per_100g`` arithmetic — in the nutrient
+    row's unit, cited to BOTH rows.
+
+    Drop the /100 and the value reads 36400.0; return the rate alone and it
+    reads 364.0; cite only the portion row and source_id loses "#n1"; take
+    the max confidence and 0.7 becomes 0.95; take the portion row's method
+    and "declared" becomes "measured". Every revert turns this red.
+    """
+    dataset = load_dataset(write_wheat(str(tmp_path / "fc.sqlite")))
+
+    outcome = dataset.nutrient_for_portion("usda:1", "cup", "calories",
+                                           version=VERSION)
+
+    assert outcome.resolved is True
+    assert outcome.value == (125.0 / 100.0) * 364.0
+    assert outcome.unit == "kcal"
+    prov = outcome.provenance
+    assert prov.source == "usda"
+    # The compound-id precedent of portion_grams, chained once more: the
+    # portion citation already carries "food#portion"; the nutrient row's id
+    # joins it, so the answer names every row it was derived from.
+    assert prov.source_id == "1#p1#n1"
+    assert prov.method == "declared"          # the nutrient row's method
+    assert prov.confidence == 0.7             # the weaker link governs
+    assert prov.version == VERSION
+    assert prov.license == "CC0-1.0"
+    assert prov.retrieved == "2025-04-01"
+
+    # The same arithmetic through compute_recipe itself, so this composition
+    # cannot drift from the engine it claims to reuse.
+    from foodcore.nutrition import (BASIS_UNSPECIFIED, Composition,
+                                    NutrientAmount, RecipeInput, RecipeLine,
+                                    compute_recipe)
+    from foodcore.provenance import Provenance, Resolved
+
+    engine = Provenance("usda", "1", "2025-04-01", "measured", VERSION, 1.0,
+                        "CC0-1.0")
+    recipe = RecipeInput(
+        label="one cup of flour",
+        servings=1,
+        lines=[RecipeLine(
+            label="flour, white",
+            edible_grams=Resolved(125.0, "g", engine),
+            composition=Composition(
+                food_id="1", description="Flour, wheat, white",
+                basis=BASIS_UNSPECIFIED,
+                per_100g={"calories": NutrientAmount(364.0, "kcal")},
+                provenance=engine,
+            ),
+            used_as=BASIS_UNSPECIFIED,
+        )],
+    )
+    total = compute_recipe(recipe, nutrients=["calories"]).per_recipe["calories"]
+
+    assert total.outcome.resolved is True
+    assert total.outcome.value == pytest.approx(outcome.value)
+    assert total.outcome.unit == outcome.unit
+
+
+@pytest.mark.parametrize("measure,expected", [
+    ("cup", "qualifier_required"),    # chopped vs sliced: nothing plain exists
+    ("piece", "size_required"),       # only medium is published
+    ("fillet", "no_portion_data"),    # a measure the dataset never heard of
+])
+def test_nutrient_for_portion_propagates_portion_refusals_unchanged(
+        tmp_path, measure, expected):
+    """MUTATION GUARD for idea 409: a refusal from ``portion_grams`` comes
+    back through the composed lookup UNCHANGED — same reason, same detail,
+    same ReaskOption list — so the host's existing re-ask loop keeps working
+    and no new refusal reason exists.
+
+    Swallow the refusal and answer with the nutrient rate (or wrap it in a
+    new reason code) and this goes red on every scenario.
+    """
+    dataset = load_dataset(write_onion_with_nutrients(str(tmp_path / "fc.sqlite")))
+
+    composed = dataset.nutrient_for_portion("usda:170000", measure, "calories",
+                                            version=VERSION)
+    direct = dataset.portion_grams("usda:170000", measure, version=VERSION)
+
+    assert composed.resolved is False
+    assert composed.reason == expected
+    assert composed.reason == direct.reason
+    assert composed.detail == direct.detail
+    assert composed.options == direct.options
+
+
+def test_nutrient_for_portion_never_fabricates_zero_for_a_missing_nutrient(tmp_path):
+    """MUTATION GUARD for idea 409: "missing is never zero" holds through the
+    composition — a nutrient the dataset does not record refuses with the
+    SAME ``no_nutrient_data`` the nutrient lookup gives, never a computed 0.
+
+    Default the missing rate to 0.0 and the answer becomes a Resolved 0.0
+    kcal — a fabricated nutrition panel a screen would happily display.
+    """
+    dataset = load_dataset(write_wheat(str(tmp_path / "fc.sqlite")))
+
+    composed = dataset.nutrient_for_portion("usda:1", "cup", "protein",
+                                            version=VERSION)
+    direct = dataset.nutrient_per_100g("usda:1", "protein", version=VERSION)
+
+    assert composed.resolved is False
+    assert composed.reason == "no_nutrient_data"
+    assert composed.reason == direct.reason
+    assert composed.detail == direct.detail
+    assert not hasattr(composed, "value")
+
+
+@pytest.mark.parametrize("food_key,measure", [
+    ("usda:999", "cup"),   # a food the dataset has never heard of
+    ("usda:1", "can"),     # a measure the food does not publish
+])
+def test_nutrient_for_portion_refuses_unknown_food_and_measure_as_today(
+        tmp_path, food_key, measure):
+    """MUTATION GUARD for idea 409: an unknown food or measure refuses
+    through the composition exactly as ``portion_grams`` refuses it today —
+    the same ``no_portion_data``, no crash, no exception leakage — and the
+    nutrient rate is never invented for a food that never resolved.
+
+    A ``try/except`` that turned these refusals into exceptions, or a
+    rate default of ``0.0``, would take this red.
+    """
+    dataset = load_dataset(write_wheat(str(tmp_path / "fc.sqlite")))
+
+    composed = dataset.nutrient_for_portion(food_key, measure, "calories",
+                                            version=VERSION)
+    direct = dataset.portion_grams(food_key, measure, version=VERSION)
+
+    assert composed.resolved is False
+    assert composed.reason == "no_portion_data"
+    assert composed.reason == direct.reason
+    assert composed.detail == direct.detail
+
+
+def test_the_reask_answer_resolves_through_the_composed_lookup(tmp_path):
+    """The options a refusal publishes are the exact arguments that resolve
+    the composed call — the host's re-ask loop works end to end."""
+    dataset = load_dataset(write_onion_with_nutrients(str(tmp_path / "fc.sqlite")))
+
+    chopped = dataset.nutrient_for_portion("usda:170000", "cup", "calories",
+                                           version=VERSION, qualifier="chopped")
+
+    assert chopped.resolved is True
+    assert chopped.value == (160.0 / 100.0) * 40.0
+    assert chopped.provenance.source_id == "170000#p1#n1"
+    assert chopped.provenance.version == VERSION
+
+
+def test_the_bundled_fallback_distinguishes_a_recorded_zero_from_a_missing_row():
+    dataset = bundled_dataset()
+
+    water = dataset.nutrient_for_portion("internal:water", "cup", "calories",
+                                         version=VERSION)
+    protein = dataset.nutrient_for_portion("internal:water", "cup", "protein",
+                                           version=VERSION)
+
+    # The bundled row RECORDS water as 0 kcal per 100 g — a real zero, so
+    # the composition resolves. Protein is simply not recorded, and stays a
+    # refusal: missing is never zero, even in the fallback.
+    assert water.resolved is True
+    assert water.value == 0.0
+    assert protein.resolved is False
+    assert protein.reason == "no_nutrient_data"
+
+
 def test_the_published_amount_survives_the_write(tmp_path):
     path = tmp_path / "fc.sqlite"
     build_dataset(
