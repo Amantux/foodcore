@@ -51,9 +51,10 @@ METHODS = frozenset({"measured", "declared", "calculated", "inferred", "estimate
 LICENSES = frozenset({"CC0-1.0", "ODbL-1.0", "CC-BY-4.0", "internal"})
 
 #: What kind of thing a ``ReaskOption`` offers. ``qualifier`` and ``size``
-#: narrow a portion the dataset already knows; ``food`` picks between foods.
-#: Closed so a refusal can never offer a choice no engine accepts back.
-REASK_KINDS = frozenset({"qualifier", "size", "food"})
+#: narrow a portion the dataset already knows; ``food`` picks between foods;
+#: ``region`` picks the measuring system for a bare volume unit. Closed so a
+#: refusal can never offer a choice no engine accepts back.
+REASK_KINDS = frozenset({"qualifier", "size", "food", "region"})
 
 
 class VocabularyError(ValueError):
@@ -260,12 +261,13 @@ class ReaskOption:  # one published choice a caller can pass back to re-ask with
     ``kind`` says what is being chosen from (a closed set, ``REASK_KINDS``);
     ``label`` is the text a host displays for it; ``value`` is the exact
     argument the caller passes back to the API — the published qualifier
-    string, a portion size, or a food key like ``"usda:170000"``. Display
-    text and machine value are separate fields on purpose: a host may show a
-    friendlier label than the value it sends back.
+    string, a portion size, a food key like ``"usda:170000"``, or a region
+    key like ``"metric"``. Display text and machine value are separate fields
+    on purpose: a host may show a friendlier label than the value it sends
+    back.
     """
 
-    kind: str       # "qualifier" | "size" | "food"
+    kind: str       # "qualifier" | "size" | "food" | "region"
     label: str      # human display text, e.g. "1 cup, chopped"
     value: str      # the exact argument to re-ask with, e.g. "usda:170000"
 

@@ -15,12 +15,20 @@ from foodcore.convert import (
     CONF_COUNT_UNSIZED,
     CONF_PHYSICAL,
     CONF_PORTION_DIRECT,
+    REGION_SOURCE_IDS,
     PackageSize,
     convert,
     convert_text,
     parse_quantity,
 )
-from foodcore.provenance import Provenance, Resolved, Unresolved
+from foodcore.provenance import (
+    MAX_PROVENANCE_FIELD_LEN,
+    Provenance,
+    Resolved,
+    Unresolved,
+    bounded_ref,
+)
+from foodcore.units import REGIONS
 
 FLOUR = "168894"
 ONION = "170000"
@@ -58,14 +66,15 @@ def approx(value, expected, tol=0.01):
 @pytest.mark.parametrize(("amount", "src", "dst", "expected"), [
     (1, "tsp", "ml", 4.92892),
     (2, "tbsp", "ml", 29.5736),
-    (1, "cup", "ml", 236.588),
     (1, "lb", "g", 453.59237),
     (1.5, "pounds", "g", 680.388555),
     (16, "oz", "lb", 1.0),
     (1000, "g", "kg", 1.0),
-    (1, "gallon", "l", 3.78541),
 ])
 def test_physical_conversions_need_no_food(amount, src, dst, expected):
+    # Bare cup/pint/quart/gallon are NOT here: a region-sensitive unit with
+    # nothing pinning its region is a region_required refusal, never a silent
+    # US number (backlog #65 — see the region gate below).
     got = convert(amount, src, dst)
     assert isinstance(got, Resolved)
     approx(got.value, expected)
@@ -80,6 +89,260 @@ def test_physical_provenance_is_definitional_not_a_dataset_reading():
     assert prov.source_id.startswith("intl-yard-and-pound-1959:")  # ...lives here
     assert prov.retrieved == "1959-07-01"       # intl. yard-and-pound agreement
     assert prov.license == "internal"
+
+
+# =========================================================================
+# (a2) region gate — a bare volume unit is never silently read as US
+# =========================================================================
+
+def test_a_bare_pint_never_silently_returns_the_us_number():
+    """Backlog #65 AC1. 'pint' alone used to answer 473.176 ml stamped with
+    the 1959 yard-and-pound citation — true for the pound, silent about
+    pints, and naming no region. An Imperial kitchen reading that as its own
+    pint is a 20% silent error, so the engine asks instead, and the detail
+    names every figure on the table before asking."""
+    got = convert(1, "pint", "ml")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "region_required"
+    assert "473.176" in got.detail        # the US figure, named as US
+    assert "Imperial" in got.detail       # ... and the alternative, named
+    # The options are the regions that define a pint, and each value is the
+    # exact argument to pass back.
+    assert [(o.kind, o.label, o.value) for o in got.options] == [
+        ("region", "US customary pint", "us_customary"),
+        ("region", "Imperial pint", "imperial"),
+    ]
+
+
+def test_an_imperial_pint_resolves_to_the_imperial_figure():
+    got = convert(1, "imperial pint", "ml")
+    assert isinstance(got, Resolved)
+    approx(got.value, 568.261)
+    # The citation names the region the figure was read in: the Imperial
+    # gallon is the definition that region's volume figures come from.
+    assert got.provenance.source_id == "imperial-gallon-1985:imperial pint->ml"
+
+
+def test_a_metric_cup_resolves_to_250_ml():
+    got = convert(1, "metric cup", "ml")
+    assert isinstance(got, Resolved)
+    approx(got.value, 250.0)
+    assert got.provenance.source_id == "metric-cooking-cup:metric cup->ml"
+
+
+def test_a_us_legal_cup_resolves_to_240_ml():
+    got = convert(1, "us legal cup", "ml")
+    assert isinstance(got, Resolved)
+    approx(got.value, 240.0)
+    assert got.provenance.source_id == "21-cfr-101-9:us legal cup->ml"
+
+
+@pytest.mark.parametrize(("unit", "dst", "region", "expected"), [
+    ("cup", "ml", "us_customary", 236.588),
+    ("cup", "ml", "us_legal", 240.0),
+    ("cup", "ml", "metric", 250.0),
+    ("gallon", "l", "us_customary", 3.78541),
+    ("pint", "ml", "imperial", 568.261),
+])
+def test_a_region_hint_pins_a_bare_unit(unit, dst, region, expected):
+    """The region= hint is the Edibl/myMeal channel: one setting, and every
+    bare region-sensitive unit in the call is read in that region."""
+    got = convert(1, unit, dst, region=region)
+    assert isinstance(got, Resolved)
+    approx(got.value, expected)
+
+
+def test_the_options_offer_only_regions_defining_every_unit_in_the_call():
+    # cup -> ml: three cups exist, so three options.
+    got = convert(1, "cup", "ml")
+    assert [o.value for o in got.options] == ["us_customary", "us_legal", "metric"]
+    assert [o.label for o in got.options] == [
+        "US customary cup", "US legal cup", "metric cup"]
+    assert "236.588" in got.detail and "240" in got.detail
+    assert "250" in got.detail
+    # cup -> pint: only the US customary system defines both, so the single
+    # option is a confirm, not a guess.
+    both = convert(1, "cup", "pint")
+    assert [o.value for o in both.options] == ["us_customary"]
+    assert [o.label for o in both.options] == ["US customary"]
+
+
+def test_a_qualified_unit_contradicting_the_hint_is_refused():
+    """Never silently prefer one: the call names two regions, so it gets no
+    number until the caller drops one."""
+    got = convert(1, "metric cup", "ml", region="us_legal")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "region_conflict"
+
+
+def test_a_hint_for_a_region_that_defines_no_unit_is_refused():
+    """'metric' + 'pint' has no metric pint; the answer is a plain refusal,
+    never a silent fallback to the US figure."""
+    got = convert(1, "pint", "ml", region="metric")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "region_conflict"
+
+
+def test_an_unknown_region_is_refused_naming_the_valid_keys():
+    got = convert(1, "cup", "ml", region="mars")
+    assert isinstance(got, Unresolved)
+    assert got.reason == "unknown_region"
+    for key in ("us_customary", "us_legal", "metric", "imperial"):
+        assert key in got.detail
+
+
+def test_identity_needs_no_region():
+    """No region-dependent number is produced, so the gate stands aside."""
+    got = convert(1, "cup", "cup")
+    assert isinstance(got, Resolved)
+    approx(got.value, 1.0)
+
+
+# --- Backlog #65: every volume answer names its region ------------------------
+
+def test_region_source_ids_form_a_closed_vocabulary():
+    """The anchors are exactly REGIONS — the same closed-vocabulary pattern as
+    SOURCES and METHODS: a region outside the set has no id and cannot be
+    invented. Anchors are bounded-ref-safe identifiers, never prose."""
+    assert set(REGION_SOURCE_IDS) == set(REGIONS)
+    for anchor in REGION_SOURCE_IDS.values():
+        assert bounded_ref(anchor, "id") == anchor
+        assert len(anchor) <= MAX_PROVENANCE_FIELD_LEN
+
+
+@pytest.mark.parametrize(("unit", "dst", "region", "expected"), [
+    # Single-definition US units: the us_customary anchor, the plain label
+    # where the bare spelling names no region.
+    ("fl oz", "ml", None, "intl-yard-and-pound-1959:US customary fl oz->ml"),
+    ("tsp", "ml", None, "intl-yard-and-pound-1959:US customary tsp->ml"),
+    # A hinted bare unit: the region it was pinned to names the answer. A
+    # non-US hint rewrites the bare unit to its qualified key (self-naming);
+    # us_customary keeps the bare key, so its label appears here.
+    ("cup", "ml", "us_customary",
+     "intl-yard-and-pound-1959:US customary cup->ml"),
+    ("cup", "ml", "us_legal", "21-cfr-101-9:us legal cup->ml"),
+    ("cup", "ml", "metric", "metric-cooking-cup:metric cup->ml"),
+    ("gallon", "l", "imperial", "imperial-gallon-1985:imperial gallon->l"),
+    # A qualified key names its own region in the key: no extra label.
+    ("imperial pint", "ml", None, "imperial-gallon-1985:imperial pint->ml"),
+    ("us legal cup", "ml", None, "21-cfr-101-9:us legal cup->ml"),
+    ("metric cup", "ml", None, "metric-cooking-cup:metric cup->ml"),
+    # The region can sit on either side of the pair.
+    ("ml", "metric cup", None, "metric-cooking-cup:ml->metric cup"),
+])
+def test_a_same_dimension_volume_id_names_the_region(unit, dst, region,
+                                                     expected):
+    """Backlog #65 step 1: every same-dimension volume answer's citation
+    leads with the region definition its figure is read in."""
+    got = convert(1, unit, dst, region=region)
+    assert isinstance(got, Resolved)
+    assert got.provenance.source_id == expected
+
+
+def test_mass_and_neutral_provenance_is_byte_identical():
+    """Backlog #65 step 5: mass answers (lb->g, oz->g) and region-neutral
+    pairs keep exactly the ids they always carried — the region naming rides
+    on volume answers only, and an identity produces no region-dependent
+    number."""
+    for src, dst in (("lb", "g"), ("oz", "g"), ("g", "kg"), ("oz", "lb")):
+        got = convert(1, src, dst)
+        assert got.provenance.source_id == f"intl-yard-and-pound-1959:{src}->{dst}"
+    assert convert(1, "ml", "l").provenance.source_id == \
+        "intl-yard-and-pound-1959:ml->l"
+    assert convert(1, "cup", "cup").provenance.source_id == \
+        "intl-yard-and-pound-1959:cup->cup"
+
+
+def test_a_hinted_metric_cup_weighed_through_a_us_row_names_the_region(dataset):
+    """Backlog #65 step 2: the published cup row still wins the density (it
+    is named), and the metric region the 250 mL figure is read in is named
+    beside it — the row is the source, the anchor is the region."""
+    flour = rec(dataset, FLOUR)
+    got = convert(1, "cup", "g", food=flour, dataset=dataset, region="metric")
+    assert isinstance(got, Resolved)
+    approx(got.value, 250.0 * 125.0 / 236.588)
+    assert got.provenance.source_id.startswith(FLOUR + "#")
+    assert got.provenance.source_id.endswith("+metric-cooking-cup")
+
+
+def test_a_published_row_answer_carries_no_region_segment(dataset):
+    """Step 3: grams come from the row itself — no VOLUME_ML figure entered —
+    so the row is the whole citation, exactly as before."""
+    flour = rec(dataset, FLOUR)
+    got = convert(1, "cup", "g", food=flour, dataset=dataset)
+    assert isinstance(got, Resolved)
+    approx(got.value, 125.0)
+    assert got.provenance.source_id.startswith(FLOUR + "#")
+    assert "+" not in got.provenance.source_id
+
+
+def test_a_us_only_unit_names_its_region_when_derived(dataset):
+    """tsp has a single (US) definition in the table; deriving it through
+    cream's assumed fluid row names that region beside the assumption."""
+    cream = rec(dataset, "170859")   # heavy cream: the cup is published fluid
+    got = convert(1, "tsp", "g", food=cream, dataset=dataset)
+    assert isinstance(got, Resolved)
+    assert "?assumed=fluid" in got.provenance.source_id
+    assert got.provenance.source_id.endswith("+intl-yard-and-pound-1959")
+
+
+def test_a_derived_mass_to_volume_answer_names_the_region(dataset):
+    """The reverse direction reads the same way: the winning row is named,
+    and the metric cup's region names the figure the grams are divided by."""
+    flour = rec(dataset, FLOUR)
+    got = convert(244, "g", "metric cup", food=flour, dataset=dataset)
+    assert isinstance(got, Resolved)
+    approx(got.value, 244.0 / (250.0 * 125.0 / 236.588))
+    assert got.provenance.source_id.startswith(FLOUR + "#")
+    assert got.provenance.source_id.endswith("+metric-cooking-cup")
+
+
+def test_a_package_answered_in_a_region_unit_names_that_region(dataset):
+    """'1 quart carton' into metric cups: the declared millilitres divided by
+    the metric cup's 250 mL — the package citation names the region."""
+    pkg = PackageSize(net_ml=946.353, label="1 quart", source_id="pkg:q")
+    flour = rec(dataset, FLOUR)
+    got = convert(1, "carton", "metric cup", food=flour, dataset=dataset,
+                  package=pkg)
+    assert isinstance(got, Resolved)
+    approx(got.value, 946.353 / 250.0)
+    assert got.provenance.source_id == "pkg:q+metric-cooking-cup"
+
+
+def test_a_published_portion_row_pins_the_region(dataset):
+    """(c) USDA rows are read in their source's region, so a food with a
+    published cup row answers a bare cup without being asked — and an
+    explicit hint overrides that implicit pin."""
+    flour = rec(dataset, FLOUR)
+    got = convert(1, "cup", "g", food=flour, dataset=dataset)
+    assert isinstance(got, Resolved)
+    approx(got.value, 125.0)
+    hinted = convert(1, "cup", "g", food=flour, dataset=dataset,
+                     region="metric")
+    assert isinstance(hinted, Resolved)
+    approx(hinted.value, 250.0 * 125.0 / 236.588)
+
+
+def test_convert_text_parses_and_resolves_region_qualified_units():
+    parsed = parse_quantity("2 us legal cups flour")
+    assert parsed.unit == "us legal cup"
+    assert parsed.food_text == "flour"
+    # The trigram must not eat three-token food phrases.
+    parsed = parse_quantity("2 cups chicken broth")
+    assert parsed.unit == "cup"
+    assert parsed.food_text == "chicken broth"
+
+    got = convert_text("1 metric cup", "ml")
+    assert isinstance(got, Resolved)
+    approx(got.value, 250.0)
+
+    got = convert_text("2 us legal cups", "ml")
+    assert isinstance(got, Resolved)
+    approx(got.value, 480.0)
+
+    got = convert_text("1 cup", "ml", region="metric")
+    assert isinstance(got, Resolved)
+    approx(got.value, 250.0)
 
 
 def test_user_case_240_g_egg_whites(dataset):
@@ -184,8 +447,10 @@ def test_a_measure_published_only_prepared_is_not_derived_from_another(dataset):
 def test_volume_to_mass_without_a_food_is_refused():
     got = convert(1, "cup", "g")
     assert isinstance(got, Unresolved)
-    assert got.reason == "food_required"
-    assert "ingredient" in got.detail
+    # The region gate sits BEFORE the food/grams branch: a bare cup is asked
+    # about first, whether or not a food was named (backlog #65).
+    assert got.reason == "region_required"
+    assert "cup" in got.detail
 
 
 # =========================================================================
@@ -439,7 +704,9 @@ def test_dry_and_cooked_oats_also_differ(dataset):
     (lambda d: convert(-1, "cup", "ml"), "nonpositive_amount"),
     (lambda d: convert(1, "furlong", "g"), "unknown_unit"),
     (lambda d: convert(1, "cup", "parsec"), "unknown_unit"),
-    (lambda d: convert(1, "cup", "g"), "food_required"),
+    # A bare cup with no food and no region hint is asked about its REGION
+    # before anything else (the gate runs before the food/grams branch).
+    (lambda d: convert(1, "cup", "g"), "region_required"),
     (lambda d: convert_text("1 can tomatoes", "g", dataset=d), "no_package_size"),
     # "rice" now takes the household default; a word with NO convention and
     # several genuine matches is still the refusal this case exists to pin.

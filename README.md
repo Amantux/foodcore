@@ -146,7 +146,7 @@ Everything else is private and may change without notice.
 
 | Name | What it is |
 |---|---|
-| `Provenance`, `Resolved`, `Unresolved`, `ReaskOption`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate. An `Unresolved` may carry `options`: the published choices as a tuple of `ReaskOption(kind, label, value)`, each `value` the exact argument to pass back to re-ask (`kind` is `"qualifier"`, `"size"`, or `"food"`) |
+| `Provenance`, `Resolved`, `Unresolved`, `ReaskOption`, `Outcome` | the contract above. `Outcome = Resolved \| Unresolved` is the return type to annotate. An `Unresolved` may carry `options`: the published choices as a tuple of `ReaskOption(kind, label, value)`, each `value` the exact argument to pass back to re-ask (`kind` is `"qualifier"`, `"size"`, `"food"`, or `"region"`) |
 | `VocabularyError`, `SOURCES`, `METHODS`, `LICENSES` | the closed vocabularies and the error raised on a violation |
 | `load_dataset(path=None, *, allow_minimal=True)` | open the reference dataset (see below) |
 | `Dataset` | the **one** reference dataset (see below). `portion_grams(food_key, measure, *, version, qualifier=None, size=None)`, `nutrient_per_100g(food_key, nutrient, *, version)` → `Outcome`; `food_record(key)`, `food_by_source_id(id)` → `FoodRecord` or None; `resolve_food(text)` → `FoodMatch`; `search_foods(text, limit)` → `[FoodRow]`; `food(key)` → `FoodRow`; `provenance_for(...)`, `retrieved_for(provider)`; `sources` → `(SourceRecord, …)`; `is_minimal`, `path`, `schema_version` |
@@ -265,6 +265,43 @@ missing = dataset.nutrient_for_portion(banana.key, "banana", "sodium",
 #                    This is not zero — import a dataset that covers this
 #                    food, or pick a closer match.")
 ```
+
+## Volume units and their region
+
+A bare "cup" is 236.588 mL to a US customary kitchen, 240 mL to one measuring by
+the US legal cup, 250 mL to one using the metric cooking cup — and a "pint"
+differs by 20% between the US and Imperial systems. So a bare cup, pint, quart
+or gallon is never silently read as US: the region is named or asked for, the
+one rule applied to volume. In priority order, the region is pinned by:
+
+1. **a qualified unit string** — `"metric cup"`, `"us legal cup"`,
+   `"imperial pint"` — which names its own region and contradicts a hint naming
+   another (`region_conflict`);
+2. **the `region=` hint** on `convert()` / `convert_text()` — one setting per
+   household, market or recipe origin, pinning every bare region-sensitive unit
+   in the call;
+3. **the published source** — a food with published volume rows (a USDA row, or
+   a `household_v1` word, which points at USDA FDC rows) pins `us_customary`,
+   because those rows were read in the region that published them;
+4. **nothing**: the call returns `region_required`, naming every figure on the
+   table and offering the regions that define every unit in the call as
+   `ReaskOption`s. Re-ask through the same entry point with the tapped option's
+   `value` as `region=`.
+
+A region outside the closed `REGIONS` vocabulary is refused `unknown_region`,
+and a region that defines no unit in the call — there is no metric pint and no
+Imperial cup — is refused `region_conflict`, never approximated with a
+neighbour's value.
+
+Every same-dimension volume answer's provenance names the region its figure is
+read in (`metric-cooking-cup:metric cup->ml`); a figure read through a published
+row names the row and the region beside it. A direct published-row answer
+carries no region segment, because grams come from the row itself. Mass,
+identity and region-neutral pairs keep exactly the ids they always carried.
+
+The full policy — the sourced table with each figure's anchor and citation, and
+the one-line adoption for Edibl and myMeal — is
+[`docs/units.md`](docs/units.md).
 
 ## Reference data: the host owns the file
 
