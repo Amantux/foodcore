@@ -341,7 +341,7 @@ def test_the_bulk_dataset_is_not_committed():
     # The bundled JSON is tiny on purpose; a committed USDA export would be
     # tens of megabytes of third-party data in the host app's repository.
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    bundled = os.path.join(here, "app", "data", "bundled.json")
+    bundled = os.path.join(here, "foodcore", "data", "bundled.json")
 
     assert os.path.getsize(bundled) < 16 * 1024
 
@@ -1452,7 +1452,7 @@ def test_check_dataset_finds_the_bundled_payloads_record_count_over_promise(
         monkeypatch):
     """The gate's first real bug, found in shipped data.
 
-    app/data/bundled.json declares record_count 10 for its single food row
+    foodcore/data/bundled.json declares record_count 10 for its single food row
     (internal:water). The card that introduced this gate said: surface it —
     do not weaken the rule or edit shipped data. Until the payload is fixed
     (record_count 10 -> 1, or ten food rows), this test pins the mismatch;
@@ -1469,8 +1469,8 @@ def test_check_dataset_finds_the_bundled_payloads_record_count_over_promise(
 def test_datasets_module_does_not_import_an_engine_at_module_scope():
     """The module-scope import invariant, stated as a ledger.
 
-    app/datasets.py must have NO module-scope import of app.nutrition or any
-    other engine: the nutrient rule lazy-imports NUTRIENTS inside its body,
+    foodcore/datasets.py must have NO module-scope import of foodcore.nutrition
+    or any other engine: the nutrient rule lazy-imports NUTRIENTS inside its body,
     and a top-level import would drag an engine (and everything it pulls in)
     into every host that only reads reference data. Parsed with ast, because
     a runtime check cannot see an import that was removed again.
@@ -1496,7 +1496,7 @@ def test_datasets_module_does_not_import_an_engine_at_module_scope():
         for name in names:
             parts = set(name.split("."))
             assert not parts & engines, (
-                f"app/datasets.py imports {name!r} at module scope — engines "
+                f"foodcore/datasets.py imports {name!r} at module scope — engines "
                 f"({', '.join(sorted(engines))}) may only be imported inside "
                 "a rule body"
             )

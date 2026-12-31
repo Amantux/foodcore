@@ -1,6 +1,6 @@
 """Allergen rule data, version 1 — DATA ONLY, no logic.
 
-Everything here is a lookup table. The matcher in ``app/allergens.py`` contains
+Everything here is a lookup table. The matcher in ``foodcore/allergens.py`` contains
 no allergen names and no food names; adding an alias is a one-line change to
 this file and bumps ``VERSION``, which every piece of evidence records.
 

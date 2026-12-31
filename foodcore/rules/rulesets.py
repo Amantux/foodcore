@@ -1,7 +1,7 @@
 """Rule *loading* — turns the versioned data modules into frozen rulesets.
 
 Kept apart from the data (``allergens_v1.py``, ``dietary_v1.py``) and from the
-engines (``app/allergens.py``, ``app/dietary.py``) so that each layer has one
+engines (``foodcore/allergens.py``, ``foodcore/dietary.py``) so that each layer has one
 job: data states facts, this module composes and validates them, the engines
 decide. Adding ``allergens_v2`` is a new data module plus one registry line;
 nothing in the engines changes, and old evidence keeps naming the version it

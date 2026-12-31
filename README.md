@@ -134,11 +134,8 @@ Zero runtime dependencies, and that is a hard rule rather than a current
 accident: this installs into two host apps, so anything added here is added to
 both. The package uses only the standard library (`sqlite3`, `csv`, `json`).
 
-> **Import it as `foodcore`, never as `app`.** The source directory is named
-> `app/` for historical reasons and `pyproject.toml` installs it as `foodcore`;
-> both host apps already have their own top-level `app` package. Importing both
-> names loads every module twice and yields two incompatible `Provenance`
-> classes.
+The distribution name and the import name are both `foodcore`; there is no
+other name.
 
 ## Public API
 
@@ -310,7 +307,7 @@ host's own data dir, is backed up with everything else — and `sqlite3` is in t
 standard library, so it costs no dependency.
 
 **The package ships one real dataset**, gzipped: USDA SR Legacy, April 2018, at
-`foodcore/data/usda-sr-legacy-2018-04.sqlite.gz` (see `app/data/DATASET.md`).
+`foodcore/data/usda-sr-legacy-2018-04.sqlite.gz` (see `foodcore/data/DATASET.md`).
 It is never loaded implicitly: expand it into a directory your app owns and pass
 that path. To use a newer export instead, build it on the host:
 
@@ -495,10 +492,10 @@ ruff check .
 
 A fix card for an existing PR closes only when its row's guard in tests/test_regression_ledger.py passes on revert; a missing row is added as part of the fix, not as a follow-up.
 
-`conftest.py` registers the `app/` directory under the single name `foodcore`
-so the tests import exactly what a host app imports — **unconditionally**, so a
-copy of foodcore already installed on the machine cannot shadow the checkout and
-leave you testing code you are not editing.
+`conftest.py` puts the repo root on `sys.path`, so the tests import the
+`foodcore/` package directory itself — **unconditionally**, so a copy of
+foodcore already installed on the machine cannot shadow the checkout and leave
+you testing code you are not editing.
 
 ### The install acceptance test (CI: `installed-artifact`)
 

@@ -1,7 +1,8 @@
 # wheelcheck — verify the artifact hosts actually install
 
 The checkout suite (`tests/`) runs against the source tree through the root
-`conftest.py` shim, which registers `app/` as `foodcore`. That is the right
+`conftest.py`, which puts the repo root on `sys.path` so the tests import the
+`foodcore/` package directory itself. That is the right
 loop for development, but it cannot see packaging failures: `foodcore.rules`
 once shipped missing from the wheel while 506 source tests stayed green, and
 the `shipped_dataset` fixture skips when the data asset is absent. `wheelcheck/`
@@ -18,7 +19,7 @@ never imports it). Run from the checkout after `python -m build`:
 It asserts: the dataset is listed in the wheel's RECORD at full size (RECORD
 size == the zip entry's uncompressed size, >= half the measured 6,013,628
 bytes); the source asset exists in the repo; every subpackage on disk (every
-directory with an `__init__.py` under `app/`, plus `app` itself → `foodcore`)
+directory with an `__init__.py` under `foodcore/`, plus `foodcore` itself)
 is present in the artifact; the wheel installs no top-level `app/` entries
 (dual-import hazard — both hosts have their own top-level `app`); the wheel's
 console scripts are exactly `foodcore` (an extra script is an executable on the
@@ -66,8 +67,7 @@ Both packaging failures that shipped once were re-created against this job's
 exact commands; both layers turned red each time, then the baseline was re-run
 green and the tree left clean.
 
-1. **Dataset missing from the wheel.** `mv
-   app/data/usda-sr-legacy-2018-04.sqlite.gz /tmp/` + `python -m build` — the
+1. **Dataset missing from the wheel.** `mv foodcore/data/usda-sr-legacy-2018-04.sqlite.gz /tmp/` + `python -m build` — the
    build still succeeds (that is the historical silent failure).
    `check_wheel.py` exits 1: *"foodcore/data/usda-sr-legacy-2018-04.sqlite.gz
    is not listed in foodcore-0.2.4.dist-info/RECORD: the wheel does not ship
@@ -81,7 +81,7 @@ green and the tree left clean.
    the historical incident (`setuptools==68.2.2` — this repo's declared
    `setuptools>=68` build floor) the wheel genuinely ships without
    `foodcore/rules/`: `check_wheel.py` exits 1 (*"on-disk subpackage
-   'foodcore/rules' (app/rules/__init__.py) has no foodcore/rules/__init__.py
+   'foodcore/rules' (foodcore/rules/__init__.py) has no foodcore/rules/__init__.py
    in the wheel"*) and the installed suite fails
    `test_rules_subpackage_ships_and_loads` +
    `test_allergen_screening_reports_presence` with

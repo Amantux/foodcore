@@ -21,12 +21,12 @@ import zipfile
 
 DATASET_NAME = "usda-sr-legacy-2018-04.sqlite.gz"
 DATASET_WHEEL_PATH = f"foodcore/data/{DATASET_NAME}"
-SOURCE_DATASET_REL = pathlib.Path("app") / "data" / DATASET_NAME
+SOURCE_DATASET_REL = pathlib.Path("foodcore") / "data" / DATASET_NAME
 
-#: Measured size of app/data/usda-sr-legacy-2018-04.sqlite.gz when this check
-#: was written: 6,013,628 bytes (the ~7,800-food SR Legacy 2018-04 import).
-#: The floor is half of that: a truncated or placeholder asset must not pass
-#: as "shipped".
+#: Measured size of foodcore/data/usda-sr-legacy-2018-04.sqlite.gz when this
+#: check was written: 6,013,628 bytes (the ~7,800-food SR Legacy 2018-04
+#: import). The floor is half of that: a truncated or placeholder asset must
+#: not pass as "shipped".
 DATASET_SIZE_MEASURED = 6_013_628
 DATASET_SIZE_FLOOR = DATASET_SIZE_MEASURED // 2  # 3,006,814
 
@@ -40,9 +40,9 @@ ENTRY_POINTS_NAME_RE = re.compile(r"foodcore-[^/]+\.dist-info/entry_points\.txt"
 #: script installed the call resolved to a pytest launcher in an image that
 #: has no pytest, so the data-dir check failed and the add-on refused to boot.
 ALLOWED_CONSOLE_SCRIPTS = {"foodcore": "foodcore.cli:main"}
-# Equivalent of the glob */data/usda-sr-legacy-2018-04.sqlite.gz: setuptools
-# keeps the package source under <sdist-root>/app/, so the dataset lands at
-# foodcore-<version>/app/data/<dataset> inside the sdist.
+# Equivalent of the glob */data/usda-sr-legacy-2018-04.sqlite.gz: the package
+# source is <sdist-root>/foodcore/, so the dataset lands at
+# foodcore-<version>/foodcore/data/<dataset> inside the sdist.
 SDIST_DATASET_RE = re.compile(r".*/data/" + re.escape(DATASET_NAME))
 
 
@@ -143,23 +143,24 @@ def check_subpackages_in_wheel(
     from a pyproject-regex check to the built artifact — the layer where
     foodcore.rules once shipped missing while 506 source tests stayed green.
     """
-    app_dir = repo_root / "app"
-    if not app_dir.is_dir():
-        _fail(failures, f"{app_dir} does not exist: is <repo-root> the checkout?")
+    source_pkg = repo_root / "foodcore"
+    if not source_pkg.is_dir():
+        _fail(failures, f"{source_pkg} does not exist: is <repo-root> the checkout?")
         return
     names = set(namelist)
-    # app itself maps to foodcore; every directory with an __init__.py under
-    # app/ (at any depth) maps to foodcore/<relpath>/.
-    package_dirs = {app_dir} | {p.parent for p in app_dir.rglob("__init__.py")}
-    for pkg_dir in sorted(package_dirs, key=lambda d: d.relative_to(app_dir).as_posix()):
-        rel = pkg_dir.relative_to(app_dir).as_posix()
+    # The source directory IS the package: foodcore itself, and every
+    # directory with an __init__.py under it (at any depth), maps to
+    # foodcore/<relpath>/.
+    package_dirs = {source_pkg} | {p.parent for p in source_pkg.rglob("__init__.py")}
+    for pkg_dir in sorted(package_dirs, key=lambda d: d.relative_to(source_pkg).as_posix()):
+        rel = pkg_dir.relative_to(source_pkg).as_posix()
         rel = "" if rel == "." else rel
         pkg = f"foodcore/{rel}" if rel else "foodcore"
         expected = f"{pkg}/__init__.py"
         if expected not in names:
             _fail(
                 failures,
-                f"on-disk subpackage {pkg!r} (app/{rel + '/' if rel else ''}"
+                f"on-disk subpackage {pkg!r} (foodcore/{rel + '/' if rel else ''}"
                 f"__init__.py) has no {expected} in the wheel: the installed "
                 f"package would be missing it",
             )

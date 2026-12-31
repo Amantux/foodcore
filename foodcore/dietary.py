@@ -1,6 +1,6 @@
 """Dietary screening (FR-07) — versioned rules, uncertainty as an outcome.
 
-Pure: no Flask, no database, no I/O. Same shape as ``app/allergens.py`` on
+Pure: no Flask, no database, no I/O. Same shape as ``foodcore/allergens.py`` on
 purpose — four states, evidence always, no boolean without an explicit policy —
 because a caller that has learned one API has learned both.
 

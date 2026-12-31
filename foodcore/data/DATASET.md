@@ -41,7 +41,7 @@ that can simply be shipped.
 
 Values derived from it carry `license="CC0-1.0"` in their provenance. Where a
 value also draws on an Open Food Facts record, the licences COMBINE
-(`"CC0-1.0 AND ODbL-1.0"`) — see `app/provenance.py`, because an ODbL
+(`"CC0-1.0 AND ODbL-1.0"`) — see `foodcore/provenance.py`, because an ODbL
 share-alike duty does not evaporate by being mixed with public-domain data.
 
 ## Rebuilding, or using a different release
